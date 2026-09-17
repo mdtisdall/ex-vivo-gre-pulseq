@@ -1,0 +1,27 @@
+[project]
+name = "ex-vivo-gre-pulseq"
+version = "0.1.0"
+description = "Multi-echo 3D GRE Pulseq sequence for ex vivo imaging, written with pypulseq"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.3",
+    "pypulseq>=1.5.0.post1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.uv]
+# A script, not an installable package: uv sync installs only the dependencies.
+package = false
+
+[tool.ruff]
+line-length = 100
+# ex_vivo_gre.py predates the ruff checks. Remove this exclusion in the PR that
+# reformats it.
+extend-exclude = ["ex_vivo_gre.py"]
