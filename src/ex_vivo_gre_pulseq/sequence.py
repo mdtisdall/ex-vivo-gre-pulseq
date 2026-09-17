@@ -264,16 +264,18 @@ def tr_timing(
 def readout_labels(
     i_phase: int,
     i_partition: int,
-    polarity: int,
     echo: int,
     alt_te: int,
     readout_amplitude: float,
 ) -> list:
-    """Return the label events for one readout block."""
+    """Return the label events for one readout block.
+
+    ECO and REV identify a readout within its (LIN, PAR) line: for one ECO value, the
+    two TRs that acquire it have opposite readout polarity, so REV tells them apart.
+    """
     labels = [
         pp.make_label(type="SET", label="LIN", value=i_phase),
         pp.make_label(type="SET", label="PAR", value=i_partition),
-        pp.make_label(type="SET", label="SET", value=polarity),
         pp.make_label(type="SET", label="ECO", value=(echo * 2 + alt_te)),
         pp.make_label(type="SET", label="NAV", value=0),
     ]
@@ -358,7 +360,6 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
                             labels = readout_labels(
                                 i_phase,
                                 i_partition,
-                                polarity,
                                 echo,
                                 alt_te,
                                 readout_gradient.amplitude,

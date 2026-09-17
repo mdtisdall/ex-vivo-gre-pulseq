@@ -26,10 +26,9 @@ variant tested here (about 6.3 ms for `default`), almost five orders of magnitud
 above the tolerance. So 1e-7 s is comfortably above the round-trip noise and far below
 any real difference in echo time.
 
-Test 4 checks that no file still sets the SET label. The sequence currently sets SET
-to the TR's starting polarity, which carries no information that ECO and REV do not
-already give between them, so a later pull request removes it; until then, this check
-is an expected failure.
+Test 4 checks that no file sets the SET label. The sequence used to set SET to the
+TR's starting polarity, which carries no information that ECO and REV do not already
+give between them, so it was removed.
 """
 
 import itertools
@@ -156,13 +155,11 @@ def test_rev_matches_gradient_sign(acquisition, variant: str) -> None:
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
-@pytest.mark.xfail(strict=True, reason="Phase 8: remove the SET label")
 def test_no_set_label(acquisition, variant: str) -> None:
     """No file uses the SET label, for the default, small and even_echoes variants.
 
-    Expected failure: the sequence still sets SET to the TR's starting polarity. SET
-    carries no information that ECO and REV do not already give, and a later pull
-    request removes it.
+    The sequence used to set SET to the TR's starting polarity. SET carries no
+    information that ECO and REV do not already give, so it was removed.
     """
     run: ProtocolRun = acquisition(variant)
 

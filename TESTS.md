@@ -519,10 +519,10 @@ the total, and their indices.
 
 **Assumptions:** None beyond the conventions of `seq_analysis.py`.
 
-This test is marked `pytest.mark.xfail(strict=True)` for all three variants: the
-sequence still sets SET to the TR's starting polarity, which carries no information
-that ECO and REV do not already give between them. A later pull request removes the
-SET label and this mark.
+This test passed for the first time when the SET label was removed from
+`readout_labels` in `sequence.py`. The sequence used to set SET to the TR's starting
+polarity, which carries no information that ECO and REV do not already give between
+them.
 
 ### 2.5 Readout geometry (`test_readout.py`)
 
