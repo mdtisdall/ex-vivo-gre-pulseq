@@ -334,7 +334,62 @@ does not cover a time that is not a whole number of microseconds.
 
 ### 2.2 K-space encoding (`test_kspace_encoding.py`)
 
-No tests yet.
+These tests check that a readout's k-space position, as `analyze` computes it from
+the written and read-back sequence, matches the position that its own LIN or PAR
+label claims. They run on the `default`, `small` and `even_echoes` variants, through
+the `acquisition` fixture, so they check the files the scanner actually loads, not
+the sequence still in memory.
+
+Both tests use a tolerance of one thousandth of the k-space step between neighbouring
+lines on their axis: `1e-3 / phase_fov_m` for ky, `1e-3 / partition_fov_m` for kz. The
+step itself is `1 / fov_m`. This tolerance sits between two known, unrelated sources
+of error. Writing a sequence to a `.seq` file and reading it back shifts a correctly
+encoded k value by a small amount, because pypulseq writes trapezoid amplitudes with
+6 significant digits, up to about 3.3e-4 1/m at the edge of k-space. The sign bug
+described below shifts a wrongly encoded k value by at least two full k-space steps,
+since it flips the sign of the encoding gradient. One thousandth of a k-space step is
+more than 10 times the round-trip error and far below the smallest sign-bug error, on
+every variant these tests run, so the tolerance tells a round-trip rounding error
+apart from a genuinely wrong k value.
+
+Both tests are currently `pytest.mark.xfail(strict=True)`, for all three variants, on
+a known bug: for a LIN or PAR index above the middle of its axis, most of that
+index's readouts get the negative of the intended ky or kz instead of the correct
+value. Phase 4 fixes this bug and removes the marks.
+
+#### `test_ky_matches_lin`
+
+**Checks:** Every readout's ky at the first and last ADC sample matches the position
+its LIN label claims, for the `default`, `small` and `even_echoes` variants.
+
+**How:** For each readout, computes the expected ky as `(LIN - Ny / 2) / phase_fov_m`,
+where `Ny` is `2 * ceil(phase_fov_m / min_resolution_m / 2)`, the phase matrix size
+that `encoding` in `sequence.py` computes. Compares that to `k_first` and `k_last` on
+the ky axis, with the tolerance described above, `1e-3 / phase_fov_m` (0.005 1/m for
+`default`, about 0.0417 1/m for `small` and `even_echoes`). Calls `acquisition(variant)`
+in the test body. On failure, reports the number of readouts that disagree, out of the
+total, and the LIN, ECO, expected ky and actual ky of the first few.
+
+**Assumptions:** The expected-ky formula matches the phase-encode gradient areas that
+`encoding` computes, read from the source, not confirmed against an independent
+calculation of the gradient waveform. This test is expected to fail now: an
+independent audit of the known sign bug found exactly 26,829 of 55,488 readouts with
+the wrong ky for `default`, which this test's xfail reproduces.
+
+#### `test_kz_matches_par`
+
+**Checks:** Every readout's kz at the first and last ADC sample matches the position
+its PAR label claims, for the `default`, `small` and `even_echoes` variants.
+
+**How:** Same as
+[`test_ky_matches_lin`](#test_ky_matches_lin), on the PAR label and the kz axis
+instead of LIN and ky: expected kz is `(PAR - Nz / 2) / partition_fov_m`, with `Nz`
+computed from `partition_fov_m` the same way as `Ny`, and the tolerance is
+`1e-3 / partition_fov_m`.
+
+**Assumptions:** Same as
+[`test_ky_matches_lin`](#test_ky_matches_lin). The same audit found exactly 20,196 of
+55,488 readouts with the wrong kz for `default`, which this test's xfail reproduces.
 
 ### 2.3 Coverage and labels (`test_coverage.py`)
 
