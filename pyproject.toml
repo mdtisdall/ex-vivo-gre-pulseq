@@ -10,18 +10,18 @@ dependencies = [
     "pypulseq>=1.5.0.post1",
 ]
 
+[project.scripts]
+ex-vivo-gre = "ex_vivo_gre_pulseq.sequence:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [dependency-groups]
 dev = [
     "pytest",
     "ruff",
 ]
 
-[tool.uv]
-# A script, not an installable package: uv sync installs only the dependencies.
-package = false
-
 [tool.ruff]
 line-length = 100
-# ex_vivo_gre.py predates the ruff checks. Remove this exclusion in the PR that
-# reformats it.
-extend-exclude = ["ex_vivo_gre.py"]
