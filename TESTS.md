@@ -390,7 +390,67 @@ computed from `partition_fov_m` the same way as `Ny`, and the tolerance is
 
 ### 2.3 Coverage and labels (`test_coverage.py`)
 
-No tests yet.
+These tests check that the segment files of an acquisition together cover k-space exactly
+once, and that every readout's labels stay in range. They run on the `default`, `small`,
+`even_echoes` and `segments6` variants, through the `acquisition` fixture, so they check the
+files the scanner actually loads.
+
+`build_segments` raises `IndexError` for `segments6`: the segment split
+(`segment_line_ranges` in `sequence.py`) computes a per-segment line count with `ceil`, which
+makes a middle segment's line range run past the end of the phase line list. The `segments6`
+case of each test below is marked `pytest.mark.xfail(strict=True)` until a later pull request
+fixes the split.
+
+Labels are integers and round-trip through a `.seq` file exactly, so none of these tests use a
+tolerance.
+
+#### `test_each_readout_key_once`
+
+**Checks:** Across all files of a variant, each (LIN, PAR, ECO, REV) combination of labels
+appears on exactly one readout, and the set of combinations that appear is exactly the full
+grid: LIN 0 to Ny - 1, PAR 0 to Nz - 1, ECO 0 to 2 * echoes_per_tr - 1, REV 0 or 1.
+
+**How:** Computes Ny and Nz from `run.params` as `2 * ceil(fov_m / min_resolution_m / 2)`, the
+same formula `encoding` in `sequence.py` uses, with `phase_fov_m` for Ny and
+`partition_fov_m` for Nz. Builds the expected set of (LIN, PAR, ECO, REV) combinations from
+those sizes and `echoes_per_tr`, counts how many readouts have each combination that actually
+occurs, and fails if any expected combination is missing, any combination occurs more than
+once, or any combination outside the expected set occurs. On failure, reports the counts of
+duplicate, missing and extra combinations, out of the number expected, and a few examples of
+each. Calls `acquisition(variant)` in the test body.
+
+**Assumptions:** The expected-grid formula matches the phase and partition matrix sizes that
+`encoding` computes, read from the source, not confirmed against an independent calculation.
+
+#### `test_files_hold_contiguous_lines`
+
+**Checks:** Every LIN value appears in exactly one file. Each file's LIN values form one
+contiguous run, the files are in increasing LIN order with no gap and no overlap between
+them, and together they cover 0 to Ny - 1.
+
+**How:** Groups the readouts of a variant by `file_index` and collects the set of LIN values
+in each file. Fails if the same LIN value appears in more than one file, if a file's LIN
+values are not one contiguous range, if one file's range does not end exactly where the next
+file's range begins, or if the files together do not cover 0 to Ny - 1. On failure, reports
+the number of problems found, out of the number of files, and a few examples. Calls
+`acquisition(variant)` in the test body.
+
+**Assumptions:** Same as
+[`test_each_readout_key_once`](#test_each_readout_key_once), for the value of Ny.
+
+#### `test_label_ranges`
+
+**Checks:** For every readout, LIN is in 0 to Ny - 1, PAR is in 0 to Nz - 1, ECO is in 0 to
+2 * echoes_per_tr - 1, REV is 0 or 1, and NAV is 0.
+
+**How:** Computes Ny, Nz and the ECO range the same way as
+[`test_each_readout_key_once`](#test_each_readout_key_once), then checks every readout's
+labels against those ranges and against REV and NAV directly. On failure, reports the number
+of readouts with an out-of-range label, out of the total, and the labels of a few of them.
+Calls `acquisition(variant)` in the test body.
+
+**Assumptions:** Same as
+[`test_each_readout_key_once`](#test_each_readout_key_once).
 
 ### 2.4 Echoes and labels (`test_echoes.py`)
 
