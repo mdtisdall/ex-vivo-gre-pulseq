@@ -203,21 +203,16 @@ def spoiler_events(readout_gradient, system: pp.Opts) -> tuple:
 
 
 def segment_line_ranges(phase_num_voxels: float, num_segments: int) -> list[range]:
-    """Return the range of phase-encoding line indices for each segment."""
-    num_phase_steps_per_segment = int(np.ceil(phase_num_voxels / num_segments))
+    """Return the range of phase-encoding line indices for each segment.
 
-    ranges = []
-    for i_segment in range(num_segments):
-        phase_range = range(
-            i_segment * num_phase_steps_per_segment,
-            (i_segment + 1) * num_phase_steps_per_segment,
-        )
-
-        if i_segment == num_segments - 1:
-            phase_range = range(i_segment * num_phase_steps_per_segment, int(phase_num_voxels))
-
-        ranges.append(phase_range)
-    return ranges
+    The lines are split as evenly as they divide. When the segment count does not divide
+    the line count, the earlier segments each take one line more. Every line is in
+    exactly one segment.
+    """
+    chunks = np.array_split(np.arange(int(phase_num_voxels)), num_segments)
+    return [
+        range(int(chunk[0]), int(chunk[-1]) + 1) if chunk.size else range(0) for chunk in chunks
+    ]
 
 
 def tr_timing(

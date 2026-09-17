@@ -395,11 +395,10 @@ once, and that every readout's labels stay in range. They run on the `default`, 
 `even_echoes` and `segments6` variants, through the `acquisition` fixture, so they check the
 files the scanner actually loads.
 
-`build_segments` raises `IndexError` for `segments6`: the segment split
-(`segment_line_ranges` in `sequence.py`) computes a per-segment line count with `ceil`, which
-makes a middle segment's line range run past the end of the phase line list. The `segments6`
-case of each test below is marked `pytest.mark.xfail(strict=True)` until a later pull request
-fixes the split.
+The `segments6` cases passed for the first time when `segment_line_ranges` in
+`sequence.py` began to split the lines with `numpy.array_split`. Before that it computed a
+per-segment line count with `ceil`, and `build_segments` raised `IndexError` for a segment
+count that does not divide the line count.
 
 Labels are integers and round-trip through a `.seq` file exactly, so none of these tests use a
 tolerance.

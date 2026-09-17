@@ -9,12 +9,10 @@ that every grid point is covered by exactly one readout, that each file's phase-
 (LIN) form one contiguous block of the full range with no gap or overlap between files, and
 that no readout's labels fall outside the expected range.
 
-The tests run on `default`, `small` and `even_echoes`, which pass, and on `segments6`, which
-is expected to fail: `build_segments` raises `IndexError` for that variant, because the
-segment split (`segment_line_ranges` in `sequence.py`) computes a per-segment line count with
-`ceil`, which makes a middle segment's line range run past the end of the phase line list. The
-`segments6` cases are marked `pytest.mark.xfail(strict=True)` until a later pull request fixes
-the split.
+The tests run on `default`, `small`, `even_echoes` and `segments6`. Until
+`segment_line_ranges` in `sequence.py` split the lines with `numpy.array_split`, it computed
+a per-segment line count with `ceil`, and `build_segments` raised `IndexError` for
+`segments6`, whose segment count does not divide its line count.
 
 Labels are integers and round-trip through a `.seq` file exactly, so these tests need no
 tolerance.
@@ -28,15 +26,7 @@ from protocols import ProtocolRun
 
 _MAX_REPORTED = 5
 
-_VARIANTS = [
-    "default",
-    "small",
-    "even_echoes",
-    pytest.param(
-        "segments6",
-        marks=pytest.mark.xfail(strict=True, reason="Phase 6: segment split"),
-    ),
-]
+_VARIANTS = ["default", "small", "even_echoes", "segments6"]
 
 
 def _num_voxels(fov_m: float, min_resolution_m: float) -> int:
