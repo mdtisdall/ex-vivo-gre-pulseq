@@ -394,7 +394,76 @@ No tests yet.
 
 ### 2.4 Echoes and labels (`test_echoes.py`)
 
-No tests yet.
+These tests check the echo times and the readout polarity and set labels of the
+readouts that `analyze` reports, on the `default`, `small` and `even_echoes` variants,
+through the `acquisition` fixture, so they check the files the scanner actually loads.
+
+Each TR acquires `echoes_per_tr` readouts with alternating gradient polarity. Each
+(phase, partition) line is acquired in four TRs: two TE shifts (the second shifted
+later by half a readout duration) times two starting polarities. The ECO label is
+`2 * echo + alt_te`, so ECO counts the interleaved echo times in order.
+
+The TE tests use an absolute tolerance of 1e-7 s on `te_s` and on differences of
+`te_s`. This sits between two unrelated things. `acquisition()` writes the sequence to
+a `.seq` file and reads it back, and an earlier measurement of that round trip found
+that it changes `te_s` by at most 1.2e-8 s. The echoes in a TR are spaced by half a
+readout gradient duration, which is milliseconds for every variant tested here, almost
+five orders of magnitude above the tolerance. So 1e-7 s is comfortably above the
+round-trip noise and far below any real difference in echo time.
+
+#### `test_one_te_per_echo`
+
+**Checks:** All readouts that share an ECO value have the same `te_s`, within the
+tolerance above, for the `default`, `small` and `even_echoes` variants.
+
+**How:** Groups the readouts of `acquisition(variant)` by their ECO label and compares
+every `te_s` in a group to the first one in that group. On failure, reports the number
+of readouts that disagree, out of the total, and the ECO, actual and expected `te_s`
+of the first few.
+
+**Assumptions:** None beyond the conventions of `seq_analysis.py`.
+
+#### `test_te_order`
+
+**Checks:** `te_s` increases with ECO, and for every ECO value e where e + 2 also
+exists, the difference between the two `te_s` values equals the readout gradient
+duration (`gx_duration_s`) of those readouts, within the tolerance above, for the
+`default`, `small` and `even_echoes` variants.
+
+**How:** Takes one `te_s` and one `gx_duration_s` per ECO value from
+`acquisition(variant)`, checks that `te_s` strictly increases from each ECO value to
+the next, and checks that `te_s` at ECO `e + 2` minus `te_s` at ECO `e` equals
+`gx_duration_s` at ECO `e`, within the tolerance. On failure, reports the ECO pairs
+that fail either check.
+
+**Assumptions:** None beyond the conventions of `seq_analysis.py`.
+
+#### `test_rev_matches_gradient_sign`
+
+**Checks:** REV is 1 exactly when `gx_amplitude` is negative, and 0 exactly when it is
+positive, for every readout of the `default`, `small` and `even_echoes` variants.
+
+**How:** Compares each readout's REV label to the sign of its `gx_amplitude` in
+`acquisition(variant)`. On failure, reports the number of readouts that disagree, out
+of the total, and the REV and `gx_amplitude` of the first few.
+
+**Assumptions:** None beyond the conventions of `seq_analysis.py`.
+
+#### `test_no_set_label`
+
+**Checks:** No file uses the SET label, for the `default`, `small` and `even_echoes`
+variants.
+
+**How:** Checks that `"SET"` is not in any entry of `Acquisition.label_names` for
+`acquisition(variant)`. On failure, reports the number of files that use SET, out of
+the total, and their indices.
+
+**Assumptions:** None beyond the conventions of `seq_analysis.py`.
+
+This test is marked `pytest.mark.xfail(strict=True)` for all three variants: the
+sequence still sets SET to the TR's starting polarity, which carries no information
+that ECO and REV do not already give between them. A later pull request removes the
+SET label and this mark.
 
 ### 2.5 Readout geometry (`test_readout.py`)
 
