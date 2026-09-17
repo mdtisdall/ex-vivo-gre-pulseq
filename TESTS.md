@@ -536,18 +536,18 @@ not the sequence still in memory. `acquisition(variant)` is called in each test 
 not in a fixture, so a strict xfail mark on a test applies even when `acquisition`
 itself raises.
 
-A known sizing bug makes several cases fail. The ADC's dwell time is rounded up to the
-ADC raster time, but the readout gradient's flat top is sized from the unrounded dwell
-time on the coarser gradient raster, so the ADC ends up about 12 us longer than the
-flat top and starts about 6 us before it. The readout gradient's amplitude is derived
-from the nominal bandwidth rather than the real, rounded dwell time, which makes the
-field of view about 0.1% off. Both problems affect the `default` and `small` variants.
-For `matrix8`, the readout is short enough that the ADC plus its dead time no longer
-fits in its block, so `write_segments` raises an `AssertionError` inside pypulseq's
-`Sequence.write` before there is a sequence to check, and every test in this file fails
-for that variant. Each of these cases is marked
-`pytest.mark.xfail(strict=True, reason="Phase 10: readout sizing")`. The pull request
-that corrects the sizing removes the marks.
+The `default` and `small` cases passed for the first time when `readout_events` in
+`sequence.py` began to size the readout gradient from the real ADC duration. Before
+that, the dwell time was rounded up to the ADC raster time while the flat top and the
+gradient amplitude came from the unrounded bandwidth, so the ADC ran about 6 us past
+each end of the flat top and the field of view was about 0.1% off.
+
+The `matrix8` cases are still expected failures, and are marked
+`pytest.mark.xfail(strict=True, reason="Phase 14: TE shift delay off the block
+raster")`. That variant's readout gradient lasts 12530 us, and `tr_timing` shifts the
+second TE by half of it, 6265 us, which is not a whole number of block raster steps, so
+pypulseq's `Sequence.write` refuses the file. A later pull request rounds that delay to
+the raster and removes these marks.
 
 #### `test_adc_inside_flat_top`
 

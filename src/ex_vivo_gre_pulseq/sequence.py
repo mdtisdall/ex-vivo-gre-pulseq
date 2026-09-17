@@ -144,11 +144,16 @@ def readout_events(params: GreParams, system: pp.Opts, enc: Encoding) -> Readout
         system=system,
     )
 
+    # Size the readout from the ADC it has to cover, not from the nominal bandwidth: the
+    # dwell time was rounded up to the ADC raster, so the ADC lasts a little longer than
+    # the nominal readout. The flat top is the ADC duration, rounded up to the gradient
+    # raster, and the amplitude moves k-space by one step of 1 / (2 * FOV) per sample.
+    adc_duration = ro_adc.num_samples * ro_adc.dwell
+
     readout_gradient = pp.make_trapezoid(
         channel="x",
-        flat_area=enc.readout_num_voxels / params.readout_fov_m,
-        flat_time=system.grad_raster_time
-        * np.ceil((enc.readout_num_voxels / enc.readout_bw_hz) / system.grad_raster_time),
+        amplitude=enc.readout_num_voxels / params.readout_fov_m / adc_duration,
+        flat_time=system.grad_raster_time * np.ceil(adc_duration / system.grad_raster_time),
         system=system,
     )
 
@@ -173,8 +178,15 @@ def readout_events(params: GreParams, system: pp.Opts, enc: Encoding) -> Readout
         system=system,
     )
 
-    # Center the ADC during the flat top of the readout gradient
-    ro_adc.delay = (readout_gradient.flat_time - ro_adc.duration) / 2.0 + readout_gradient.rise_time
+    # Center the ADC on the flat top of the readout gradient. pypulseq's timing check
+    # wants the ADC delay on the RF raster, and half of the spare flat top can fall
+    # between two raster steps, so round down, which keeps the ADC inside the flat top.
+    adc_centered_delay = (
+        readout_gradient.rise_time + (readout_gradient.flat_time - adc_duration) / 2.0
+    )
+    ro_adc.delay = system.rf_raster_time * np.floor(
+        adc_centered_delay / system.rf_raster_time + 1e-6
+    )
 
     return ReadoutEvents(
         adc=ro_adc,
