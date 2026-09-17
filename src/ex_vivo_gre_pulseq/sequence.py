@@ -1,0 +1,474 @@
+"""Build and write the multi-echo 3D GRE sequence as segmented Pulseq files."""
+
+import argparse
+import pathlib
+from dataclasses import dataclass
+from typing import NamedTuple
+
+import numpy as np
+import pypulseq as pp
+
+
+@dataclass(frozen=True)
+class GreParams:
+    """Sequence parameters and system limits."""
+
+    # System limits (pp.Opts)
+    max_grad_mt_per_m: float = 28
+    max_slew_t_per_m_per_s: float = 10
+    rf_ringdown_time_s: float = 20e-6
+    rf_dead_time_s: float = 100e-6
+    adc_dead_time_s: float = 10e-6
+
+    flip_angle_deg: float = 20
+    rf_duration_s: float = 100e-6
+    tr_s: float = 0.080
+    # Min resolution in meters (actual resolution may be finer than this)
+    min_resolution_m: float = 0.003
+    readout_fov_m: float = 0.2
+    phase_fov_m: float = 0.20
+    partition_fov_m: float = 0.20
+    readout_bw_hzperpix: float = 80
+    # Number of TEs encoded per TR (actual number of TEs is 2x this number)
+    echoes_per_tr: int = 3
+    # Number of files to split the sequence over
+    num_segments: int = 4
+    rf_spoiling_inc_deg: float = 117.0
+
+
+DEFAULT_PARAMS = GreParams()
+
+
+class Encoding(NamedTuple):
+    """Matrix sizes, readout bandwidth, and prewinder areas."""
+
+    readout_num_voxels: float
+    readout_bw_hz: float
+    dwell_time_w_oversampling: float
+    phase_num_voxels: float
+    partition_num_voxels: float
+    phase_gradient_areas: np.ndarray
+    partition_gradient_areas: np.ndarray
+
+
+class ReadoutEvents(NamedTuple):
+    """Readout ADC, readout gradient, readout prewinder, and the prewinder duration."""
+
+    adc: object
+    gradient: object
+    prewinder: object
+    prewinder_duration: float
+
+
+class TrTiming(NamedTuple):
+    """Delays and echo times for one TR."""
+
+    pc_adc_delay: float
+    min_te: float
+    te_spacing: float
+    alt_te_delay: float
+    tr_delay: float
+    tr_delay_alt: float
+
+
+def make_system(params: GreParams) -> pp.Opts:
+    """Return the system limits."""
+    return pp.Opts(
+        max_grad=params.max_grad_mt_per_m,
+        grad_unit="mT/m",
+        max_slew=params.max_slew_t_per_m_per_s,
+        slew_unit="T/m/s",
+        rf_ringdown_time=params.rf_ringdown_time_s,
+        rf_dead_time=params.rf_dead_time_s,
+        adc_dead_time=params.adc_dead_time_s,
+    )
+
+
+def encoding(params: GreParams, system: pp.Opts) -> Encoding:
+    """Return the matrix sizes, readout bandwidth, dwell time, and prewinder areas."""
+    # The min resolution is the ceiling, but we may need more voxels to ensure an even
+    # number of voxels
+    readout_num_voxels = np.ceil(params.readout_fov_m / params.min_resolution_m / 2) * 2
+    readout_bw_hz = params.readout_bw_hzperpix * readout_num_voxels
+    dwell_time_w_oversampling = system.adc_raster_time * np.ceil(
+        0.5 / readout_bw_hz / system.adc_raster_time
+    )
+
+    phase_num_voxels = np.ceil(params.phase_fov_m / params.min_resolution_m / 2) * 2
+
+    partition_num_voxels = np.ceil(params.partition_fov_m / params.min_resolution_m / 2) * 2
+
+    phase_gradient_areas = (np.arange(phase_num_voxels) - phase_num_voxels / 2) / params.phase_fov_m
+    partition_gradient_areas = (
+        np.arange(partition_num_voxels) - partition_num_voxels / 2
+    ) / params.partition_fov_m
+
+    return Encoding(
+        readout_num_voxels=readout_num_voxels,
+        readout_bw_hz=readout_bw_hz,
+        dwell_time_w_oversampling=dwell_time_w_oversampling,
+        phase_num_voxels=phase_num_voxels,
+        partition_num_voxels=partition_num_voxels,
+        phase_gradient_areas=phase_gradient_areas,
+        partition_gradient_areas=partition_gradient_areas,
+    )
+
+
+def excitation_pulse(params: GreParams, system: pp.Opts):
+    """Return the block excitation pulse."""
+    return pp.make_block_pulse(
+        flip_angle=params.flip_angle_deg * np.pi / 180,
+        system=system,
+        delay=system.rf_dead_time,
+        duration=params.rf_duration_s,
+        use="excitation",
+    )
+
+
+def phase_correction_adc(system: pp.Opts):
+    """Return the phase-correction ADC event (not added to the sequence)."""
+    return pp.make_adc(
+        num_samples=150,
+        dwell=system.adc_raster_time,
+        delay=max(system.rf_ringdown_time, system.adc_dead_time),
+        system=system,
+    )
+
+
+def readout_events(params: GreParams, system: pp.Opts, enc: Encoding) -> ReadoutEvents:
+    """Return the readout ADC, readout gradient, readout prewinder, and prewinder duration."""
+    ro_adc = pp.make_adc(
+        num_samples=2 * enc.readout_num_voxels,
+        delay=system.adc_dead_time,
+        dwell=enc.dwell_time_w_oversampling,
+        system=system,
+    )
+
+    readout_gradient = pp.make_trapezoid(
+        channel="x",
+        flat_area=enc.readout_num_voxels / params.readout_fov_m,
+        flat_time=system.grad_raster_time
+        * np.ceil((enc.readout_num_voxels / enc.readout_bw_hz) / system.grad_raster_time),
+        system=system,
+    )
+
+    prewinder_duration = np.max(
+        [
+            pp.calc_duration(
+                pp.make_trapezoid(channel="x", area=readout_gradient.area / 2.0, system=system)
+            ),
+            pp.calc_duration(
+                pp.make_trapezoid(channel="y", area=enc.phase_gradient_areas[0], system=system)
+            ),
+            pp.calc_duration(
+                pp.make_trapezoid(channel="z", area=enc.partition_gradient_areas[0], system=system)
+            ),
+        ]
+    )
+
+    readout_prewinder = pp.make_trapezoid(
+        channel="x",
+        area=-readout_gradient.area / 2.0,
+        duration=prewinder_duration,
+        system=system,
+    )
+
+    # Center the ADC during the flat top of the readout gradient
+    ro_adc.delay = (readout_gradient.flat_time - ro_adc.duration) / 2.0 + readout_gradient.rise_time
+
+    return ReadoutEvents(
+        adc=ro_adc,
+        gradient=readout_gradient,
+        prewinder=readout_prewinder,
+        prewinder_duration=prewinder_duration,
+    )
+
+
+def spoiler_events(readout_gradient, system: pp.Opts) -> tuple:
+    """Return the readout spoiler gradients as (spoiler, reverse-polarity spoiler)."""
+    readout_spoil_gradient_rev_pol = pp.make_trapezoid(
+        channel="x",
+        area=readout_gradient.flat_area * 3,
+        system=system,
+    )
+
+    readout_spoil_gradient = pp.make_trapezoid(
+        channel="x",
+        area=readout_gradient.flat_area * 2,
+        duration=pp.calc_duration(readout_spoil_gradient_rev_pol),
+        system=system,
+    )
+
+    return readout_spoil_gradient, readout_spoil_gradient_rev_pol
+
+
+def segment_line_ranges(phase_num_voxels: float, num_segments: int) -> list[range]:
+    """Return the range of phase-encoding line indices for each segment."""
+    num_phase_steps_per_segment = int(np.ceil(phase_num_voxels / num_segments))
+
+    ranges = []
+    for i_segment in range(num_segments):
+        phase_range = range(
+            i_segment * num_phase_steps_per_segment,
+            (i_segment + 1) * num_phase_steps_per_segment,
+        )
+
+        if i_segment == num_segments - 1:
+            phase_range = range(i_segment * num_phase_steps_per_segment, int(phase_num_voxels))
+
+        ranges.append(phase_range)
+    return ranges
+
+
+def tr_timing(
+    params: GreParams,
+    system: pp.Opts,
+    rf,
+    pc_adc,
+    readout_gradient,
+    readout_prewinder,
+    readout_spoil_gradient,
+) -> TrTiming:
+    """Return the phase-correction delay, TE values, TE shift delay, and TR delays."""
+    pc_adc_delay = system.block_duration_raster * np.ceil(
+        (pp.calc_duration(pc_adc) + system.adc_dead_time) / system.block_duration_raster
+    )
+
+    min_te = (
+        pp.calc_duration(rf)
+        - pp.calc_rf_center(rf)[0]
+        - rf.delay
+        + pp.calc_duration(pc_adc_delay)
+        + pp.calc_duration(readout_prewinder)
+        + readout_gradient.rise_time
+        + readout_gradient.flat_time / 2
+    )
+
+    te_spacing = pp.calc_duration(readout_gradient)
+    alt_te_delay = te_spacing / 2.0
+
+    tr_delay = params.tr_s
+    tr_delay -= pp.calc_duration(rf)
+    tr_delay -= pp.calc_duration(pc_adc_delay)
+    tr_delay -= pp.calc_duration(readout_prewinder)
+    tr_delay -= params.echoes_per_tr * pp.calc_duration(readout_gradient)
+    tr_delay -= pp.calc_duration(readout_spoil_gradient)
+
+    tr_delay_alt = tr_delay - alt_te_delay
+
+    return TrTiming(
+        pc_adc_delay=pc_adc_delay,
+        min_te=min_te,
+        te_spacing=te_spacing,
+        alt_te_delay=alt_te_delay,
+        tr_delay=tr_delay,
+        tr_delay_alt=tr_delay_alt,
+    )
+
+
+def readout_labels(
+    i_phase: int,
+    i_partition: int,
+    polarity: int,
+    echo: int,
+    alt_te: int,
+    readout_amplitude: float,
+) -> list:
+    """Return the label events for one readout block."""
+    labels = [
+        pp.make_label(type="SET", label="LIN", value=i_phase),
+        pp.make_label(type="SET", label="PAR", value=i_partition),
+        pp.make_label(type="SET", label="SET", value=polarity),
+        pp.make_label(type="SET", label="ECO", value=(echo * 2 + alt_te)),
+        pp.make_label(type="SET", label="NAV", value=0),
+    ]
+
+    if readout_amplitude < 0:
+        labels.append(pp.make_label(type="SET", label="REV", value=1))
+    else:
+        labels.append(pp.make_label(type="SET", label="REV", value=0))
+
+    return labels
+
+
+def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
+    """Return one pp.Sequence for each segment."""
+    system = make_system(params)
+    enc = encoding(params, system)
+    rf = excitation_pulse(params, system)
+    pc_adc = phase_correction_adc(system)
+    readout = readout_events(params, system, enc)
+    ro_adc = readout.adc
+    readout_gradient = readout.gradient
+    readout_prewinder = readout.prewinder
+    readout_spoil_gradient, readout_spoil_gradient_rev_pol = spoiler_events(
+        readout_gradient, system
+    )
+    timing = tr_timing(
+        params, system, rf, pc_adc, readout_gradient, readout_prewinder, readout_spoil_gradient
+    )
+
+    rf_phase = 0
+    rf_inc = 0
+
+    sequences = []
+    for phase_range in segment_line_ranges(enc.phase_num_voxels, params.num_segments):
+        seq = pp.Sequence(system=system)
+
+        for i_phase in phase_range:
+            phase_prewinder = pp.make_trapezoid(
+                channel="y",
+                area=enc.phase_gradient_areas[i_phase],
+                duration=readout.prewinder_duration,
+                system=system,
+            )
+
+            for i_partition in range(int(enc.partition_num_voxels)):
+                partition_prewinder = pp.make_trapezoid(
+                    channel="z",
+                    area=enc.partition_gradient_areas[i_partition],
+                    duration=readout.prewinder_duration,
+                    system=system,
+                )
+
+                for alt_te in range(2):
+                    for polarity in range(2):
+                        rf.phase_offset = rf_phase / 180.0 * np.pi
+                        ro_adc.phase_offset = rf_phase / 180.0 * np.pi
+                        pc_adc.phase_offset = rf_phase / 180.0 * np.pi
+                        rf_inc = divmod(rf_inc + params.rf_spoiling_inc_deg, 360.0)[1]
+                        rf_phase = divmod(rf_phase + rf_inc, 360.0)[1]
+
+                        seq.add_block(rf)
+                        seq.add_block(pp.make_delay(timing.pc_adc_delay))
+
+                        if alt_te == 1:
+                            seq.add_block(pp.make_delay(timing.alt_te_delay))
+
+                        if polarity == 0:
+                            readout_prewinder.amplitude *= -np.sign(readout_prewinder.amplitude)
+                            readout_gradient.amplitude *= np.sign(readout_gradient.amplitude)
+                        else:
+                            readout_prewinder.amplitude *= np.sign(readout_prewinder.amplitude)
+                            readout_gradient.amplitude *= -np.sign(readout_gradient.amplitude)
+
+                        seq.add_block(readout_prewinder, phase_prewinder, partition_prewinder)
+
+                        for echo in range(params.echoes_per_tr):
+                            labels = readout_labels(
+                                i_phase,
+                                i_partition,
+                                polarity,
+                                echo,
+                                alt_te,
+                                readout_gradient.amplitude,
+                            )
+                            seq.add_block(readout_gradient, ro_adc, *labels)
+                            readout_gradient.amplitude = -readout_gradient.amplitude
+
+                        phase_prewinder.amplitude *= -1.0
+                        partition_prewinder.amplitude *= -1.0
+                        if readout_gradient.amplitude < 0:
+                            seq.add_block(
+                                readout_spoil_gradient, phase_prewinder, partition_prewinder
+                            )
+                        else:
+                            seq.add_block(
+                                readout_spoil_gradient_rev_pol,
+                                phase_prewinder,
+                                partition_prewinder,
+                            )
+
+                        if alt_te == 0:
+                            seq.add_block(pp.make_delay(timing.tr_delay))
+                        else:
+                            seq.add_block(pp.make_delay(timing.tr_delay_alt))
+
+                        phase_prewinder.amplitude *= -np.sign(phase_prewinder.amplitude)
+                        partition_prewinder.amplitude *= -np.sign(partition_prewinder.amplitude)
+
+        sequences.append(seq)
+
+    return sequences
+
+
+def write_segments(sequences: list[pp.Sequence], out_dir) -> list[pathlib.Path]:
+    """Write exvivo_gre_seg_<i>.seq for each sequence into out_dir and return the paths."""
+    out_path = pathlib.Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    paths = []
+    for i_segment, seq in enumerate(sequences):
+        path = out_path / ("exvivo_gre_seg_" + str(i_segment) + ".seq")
+        seq.write(str(path))
+        paths.append(path)
+    return paths
+
+
+def _summary_lines(params: GreParams) -> list[str]:
+    """Return the summary lines that main prints before it builds the segments."""
+    system = make_system(params)
+    enc = encoding(params, system)
+    rf = excitation_pulse(params, system)
+    pc_adc = phase_correction_adc(system)
+    readout = readout_events(params, system, enc)
+    readout_spoil_gradient, _ = spoiler_events(readout.gradient, system)
+    timing = tr_timing(
+        params, system, rf, pc_adc, readout.gradient, readout.prewinder, readout_spoil_gradient
+    )
+
+    return [
+        "system.adc_raster_time: " + str(system.adc_raster_time),
+        "Num RO voxels: " + str(enc.readout_num_voxels),
+        "Num PE voxels: " + str(enc.phase_num_voxels),
+        "Num PA voxels: " + str(enc.partition_num_voxels),
+        "RO BW (Hz): " + str(enc.readout_bw_hz),
+        "Dwell Time w OS (s): " + str(enc.dwell_time_w_oversampling),
+        "Min TE: " + str(timing.min_te),
+        "TE Spacing: " + str(timing.te_spacing),
+    ]
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Build the segments, print a summary and timing checks, and write the .seq files."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "out_dir",
+        nargs="?",
+        default=".",
+        help="directory for the .seq files (default: current directory)",
+    )
+    parser.add_argument(
+        "--plot",
+        action="store_true",
+        help="plot the gradient spectrum and the first second of each segment",
+    )
+    args = parser.parse_args(argv)
+
+    params = GreParams()
+    for line in _summary_lines(params):
+        print(line)
+
+    sequences = build_segments(params)
+
+    for seq in sequences:
+        ok, error_report = seq.check_timing()
+        if ok:
+            print("Timing check passed successfully")
+        else:
+            print("Timing check failed. Error listing follows:")
+            for e in error_report:
+                print(e)
+
+        print("Segment duration (s): " + str(seq.duration()[0]))
+
+    write_segments(sequences, args.out_dir)
+
+    if args.plot:
+        for seq in sequences:
+            seq.calculate_gradient_spectrum(plot=True, time_range=[0, 10])
+            seq.plot(time_range=[0, 1], grad_disp="mT/m")
+
+
+if __name__ == "__main__":
+    main()
