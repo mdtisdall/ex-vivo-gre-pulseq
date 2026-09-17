@@ -527,7 +527,84 @@ SET label and this mark.
 
 ### 2.5 Readout geometry (`test_readout.py`)
 
-No tests yet.
+These tests check the geometry of the readout gradient and its ADC, as `analyze`
+computes it from the written and read-back sequence: that the ADC samples only the
+flat top of the readout gradient, that the k-space step between neighbouring ADC
+samples gives the intended field of view, and that positive and negative readouts are
+symmetric about k = 0. They run on the `default`, `small` and `matrix8` variants,
+through the `acquisition` fixture, so they check the files the scanner actually loads,
+not the sequence still in memory. `acquisition(variant)` is called in each test body,
+not in a fixture, so a strict xfail mark on a test applies even when `acquisition`
+itself raises.
+
+A known sizing bug makes several cases fail. The ADC's dwell time is rounded up to the
+ADC raster time, but the readout gradient's flat top is sized from the unrounded dwell
+time on the coarser gradient raster, so the ADC ends up about 12 us longer than the
+flat top and starts about 6 us before it. The readout gradient's amplitude is derived
+from the nominal bandwidth rather than the real, rounded dwell time, which makes the
+field of view about 0.1% off. Both problems affect the `default` and `small` variants.
+For `matrix8`, the readout is short enough that the ADC plus its dead time no longer
+fits in its block, so `write_segments` raises an `AssertionError` inside pypulseq's
+`Sequence.write` before there is a sequence to check, and every test in this file fails
+for that variant. Each of these cases is marked
+`pytest.mark.xfail(strict=True, reason="Phase 10: readout sizing")`. The pull request
+that corrects the sizing removes the marks.
+
+#### `test_adc_inside_flat_top`
+
+**Checks:** Every readout's ADC samples only the flat top of its readout gradient:
+`adc_start_s >= gx_flat_start_s` and `adc_end_s <= gx_flat_end_s`, for the `default`,
+`small` and `matrix8` variants.
+
+**How:** For each readout, compares `adc_start_s` and `adc_end_s` to `gx_flat_start_s`
+and `gx_flat_end_s`, with an absolute tolerance of 1e-9 s. `acquisition()` writes the
+sequence to a `.seq` file and reads it back, and pypulseq stores block times as whole
+microseconds, so a correctly sized ADC lines up with the flat top to within a fraction
+of a microsecond; 1 ns is far below that and far below the ~12 us / ~6 us overruns the
+known sizing bug produces. On failure, reports how many readouts overrun the flat top
+and by how much the worst readout overruns each end. Expected to fail (xfail) for
+`default`, `small` and `matrix8`.
+
+**Assumptions:** None beyond the conventions of `analyze` stated in
+[2.1](#21-sequence-analysis-test_seq_analysispy).
+
+#### `test_k_step_matches_fov`
+
+**Checks:** Every readout's k-space step per sample, `(k_last[0] - k_first[0]) /
+(num_samples - 1)`, has magnitude `1 / (2 * readout_fov_m)`, for the `default`, `small`
+and `matrix8` variants.
+
+**How:** For each readout, compares the magnitude of that step to
+`1 / (2 * readout_fov_m)`, with a relative tolerance of 1e-5. pypulseq writes trapezoid
+amplitudes with 6 significant digits, which limits a correctly sized amplitude's
+round-trip precision to a relative error of at most about 5e-7; 1e-5 is about 20 times
+that, so it comfortably passes a correctly sized readout while still catching the
+~0.1% field-of-view error that the known amplitude bug produces. On failure, reports
+how many readouts disagree, out of the total, and the worst relative error found.
+Expected to fail (xfail) for `default`, `small` and `matrix8`.
+
+**Assumptions:** None beyond the conventions of `analyze` stated in
+[2.1](#21-sequence-analysis-test_seq_analysispy).
+
+#### `test_kx_zero_sample_symmetric`
+
+**Checks:** Positive and negative readouts are symmetric about k = 0: for every
+readout with a `kx_zero_sample`, `kx_zero_sample` on a positive readout and
+`num_samples - 1 - kx_zero_sample` on a negative readout all equal the same value, for
+the `default`, `small` and `matrix8` variants.
+
+**How:** For each readout with a `kx_zero_sample` (not `None`), computes that value or
+its mirror image, depending on the sign of `gx_amplitude`, and checks that every one of
+these values is within 1e-3 of a sample of the first. An earlier measurement found that
+writing a sequence to a `.seq` file and reading it back moves `kx_zero_sample` by at
+most about 1.3e-4 of a sample, so 1e-3 is about 8 times that round-trip error. On
+failure, reports the common value taken from the first readout compared, how many
+readouts were compared, and the worst deviation from that value. Passes for `default`
+and `small` (the common value is about 67.5 samples). Expected to fail (xfail) for
+`matrix8`, because the sequence does not build at all.
+
+**Assumptions:** None beyond the conventions of `analyze` stated in
+[2.1](#21-sequence-analysis-test_seq_analysispy).
 
 ### 2.6 Spoiling (`test_spoiling.py`)
 
