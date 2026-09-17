@@ -323,6 +323,10 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
                 system=system,
             )
 
+            # The rewinder undoes the prewinder at the end of the TR. It is a separate
+            # event, so that the prewinder keeps its sign for every TR of this line.
+            phase_rewinder = pp.scale_grad(phase_prewinder, -1.0)
+
             for i_partition in range(int(enc.partition_num_voxels)):
                 partition_prewinder = pp.make_trapezoid(
                     channel="z",
@@ -330,6 +334,7 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
                     duration=readout.prewinder_duration,
                     system=system,
                 )
+                partition_rewinder = pp.scale_grad(partition_prewinder, -1.0)
 
                 for alt_te in range(2):
                     for polarity in range(2):
@@ -366,26 +371,21 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
                             seq.add_block(readout_gradient, ro_adc, *labels)
                             readout_gradient.amplitude = -readout_gradient.amplitude
 
-                        phase_prewinder.amplitude *= -1.0
-                        partition_prewinder.amplitude *= -1.0
                         if readout_gradient.amplitude < 0:
                             seq.add_block(
-                                readout_spoil_gradient, phase_prewinder, partition_prewinder
+                                readout_spoil_gradient, phase_rewinder, partition_rewinder
                             )
                         else:
                             seq.add_block(
                                 readout_spoil_gradient_rev_pol,
-                                phase_prewinder,
-                                partition_prewinder,
+                                phase_rewinder,
+                                partition_rewinder,
                             )
 
                         if alt_te == 0:
                             seq.add_block(pp.make_delay(timing.tr_delay))
                         else:
                             seq.add_block(pp.make_delay(timing.tr_delay_alt))
-
-                        phase_prewinder.amplitude *= -np.sign(phase_prewinder.amplitude)
-                        partition_prewinder.amplitude *= -np.sign(partition_prewinder.amplitude)
 
         sequences.append(seq)
 

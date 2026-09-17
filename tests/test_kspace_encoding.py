@@ -18,10 +18,9 @@ a correctly encoded line, and far below the smallest error the known sign bug be
 produces (a flipped line differs from the correct one by at least two k-space steps), so
 the tolerance tells the two apart.
 
-The sequence has a known sign bug: for a LIN or PAR index above the middle of its
-axis, most of that index's readouts get the negative of the intended ky or kz instead
-of the correct value. Both checks below are `pytest.mark.xfail(strict=True)` for the
-`default`, `small` and `even_echoes` variants until that bug is fixed.
+Until the phase and partition rewinders became separate events, a sign bug gave most
+readouts of a LIN or PAR index above the middle of its axis the negative of the
+intended ky or kz. These checks then failed for every variant below.
 """
 
 import math
@@ -31,13 +30,7 @@ from protocols import ProtocolRun
 
 _MAX_REPORTED = 5
 
-_XFAIL_SIGN_BUG = pytest.mark.xfail(strict=True, reason="Phase 4: phase and partition sign error")
-
-_VARIANTS = [
-    pytest.param("default", marks=_XFAIL_SIGN_BUG),
-    pytest.param("small", marks=_XFAIL_SIGN_BUG),
-    pytest.param("even_echoes", marks=_XFAIL_SIGN_BUG),
-]
+_VARIANTS = ["default", "small", "even_echoes"]
 
 
 def _num_voxels(fov_m: float, min_resolution_m: float) -> float:

@@ -352,10 +352,10 @@ more than 10 times the round-trip error and far below the smallest sign-bug erro
 every variant these tests run, so the tolerance tells a round-trip rounding error
 apart from a genuinely wrong k value.
 
-Both tests are currently `pytest.mark.xfail(strict=True)`, for all three variants, on
-a known bug: for a LIN or PAR index above the middle of its axis, most of that
-index's readouts get the negative of the intended ky or kz instead of the correct
-value. Phase 4 fixes this bug and removes the marks.
+Both tests passed for the first time when the phase and partition rewinders became
+separate gradient events. Before that, a sign bug gave most readouts of a LIN or PAR
+index above the middle of its axis the negative of the intended ky or kz, and both
+tests were expected failures.
 
 #### `test_ky_matches_lin`
 
@@ -372,9 +372,7 @@ total, and the LIN, ECO, expected ky and actual ky of the first few.
 
 **Assumptions:** The expected-ky formula matches the phase-encode gradient areas that
 `encoding` computes, read from the source, not confirmed against an independent
-calculation of the gradient waveform. This test is expected to fail now: an
-independent audit of the known sign bug found exactly 26,829 of 55,488 readouts with
-the wrong ky for `default`, which this test's xfail reproduces.
+calculation of the gradient waveform.
 
 #### `test_kz_matches_par`
 
@@ -388,8 +386,7 @@ computed from `partition_fov_m` the same way as `Ny`, and the tolerance is
 `1e-3 / partition_fov_m`.
 
 **Assumptions:** Same as
-[`test_ky_matches_lin`](#test_ky_matches_lin). The same audit found exactly 20,196 of
-55,488 readouts with the wrong kz for `default`, which this test's xfail reproduces.
+[`test_ky_matches_lin`](#test_ky_matches_lin).
 
 ### 2.3 Coverage and labels (`test_coverage.py`)
 
