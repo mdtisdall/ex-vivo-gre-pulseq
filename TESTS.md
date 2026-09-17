@@ -402,7 +402,101 @@ No tests yet.
 
 ### 2.6 Spoiling (`test_spoiling.py`)
 
-No tests yet.
+These tests check that the sequence is RF-spoiled: every TR ends at the same
+gradient moment on the readout axis, the phase- and partition-encode
+gradients are fully rewound by the end of the TR, and the RF phase follows
+the quadratic spoiling schedule that the ADC phase tracks. They run on the
+`default`, `small` and `even_echoes` variants, through the `acquisition`
+fixture, so they check the files the scanner actually loads, not the
+sequence still in memory.
+
+The builder increases an increment by `rf_spoiling_inc_deg` (117 degrees)
+after every TR and adds it to a running RF phase, so TR n, counting from 0
+across every file of a variant, gets RF phase `117 * n * (n + 1) / 2`
+degrees, modulo 360. It sets the same phase on the excitation RF, the
+readout ADC and the phase-correction ADC.
+
+The gradient-moment tests use a tolerance of 1e-2 1/m. Writing a sequence to
+a `.seq` file and reading it back shifts a correctly spoiled or rewound
+moment by a small amount, because pypulseq writes trapezoid amplitudes with
+6 significant digits; an earlier measurement found this round trip changes a
+TR's end moment by up to 8.7e-4 1/m. 1e-2 1/m is more than 10 times that
+round-trip error, and far below the roughly 1.9 1/m gap between the two
+values the known spoiler inconsistency below produces, so the tolerance
+tells the two apart. The phase tests use a tolerance of 1e-5 rad, compared
+modulo 2*pi. The same round trip changes a TR's RF phase by up to 4.9e-6
+rad, because pypulseq also writes RF and ADC phase with 6 significant
+digits; 1e-5 rad is about twice that round-trip error.
+
+#### `test_readout_moment_same_every_tr`
+
+**Checks:** Every TR ends at the same gradient moment on the readout (x)
+axis, for the `default`, `small` and `even_echoes` variants.
+
+**How:** Compares every TR's `end_moment[0]` to the first TR's, within the
+1e-2 1/m tolerance described above. On failure, reports the number of TRs
+that disagree, out of the total, and the range of values found. Calls
+`acquisition(variant)` in the test body.
+
+**Assumptions:** `end_moment[0]` is the gradient moment on x from the
+excitation centre to the end of the TR, as `analyze` computes it, not
+confirmed against an independent calculation of the gradient waveform.
+
+This test is an expected failure,
+`pytest.mark.xfail(strict=True, reason="Phase 12: spoiler moment")`, for all
+three variants, until a later pull request fixes the sequence and removes
+the mark. The readout spoilers are sized in `spoiler_events` in
+`sequence.py` as multiples of the readout gradient's flat-top area, one
+multiple for each readout polarity, but the k-space position at the end of
+the echo train is half of the full readout area including its ramps, so the
+two spoilers do not land on the same moment. The end moment on x takes two
+values that differ by about 0.2%: about 849.05 and 850.95 1/m for `default`.
+
+#### `test_phase_and_partition_rewound`
+
+**Checks:** Every TR's phase-encode (y) and partition-encode (z) gradient
+moment is 0 at the end of the TR, for the `default`, `small` and
+`even_echoes` variants.
+
+**How:** Checks `end_moment[1]` and `end_moment[2]` of every TR against 0,
+within the 1e-2 1/m tolerance described above. On failure, reports the
+number of TRs that disagree, out of the total, and the first few. Calls
+`acquisition(variant)` in the test body.
+
+**Assumptions:** Same as
+[`test_readout_moment_same_every_tr`](#test_readout_moment_same_every_tr),
+for `end_moment[1]` and `end_moment[2]`.
+
+#### `test_rf_phase_quadratic`
+
+**Checks:** Every TR's RF phase follows the quadratic spoiling schedule, for
+the `default`, `small` and `even_echoes` variants.
+
+**How:** For each TR, computes the expected phase as
+`117 * n * (n + 1) / 2` degrees, modulo 360, converted to radians, where n
+is the TR's `tr_index` and 117 is read from
+`run.params.rf_spoiling_inc_deg`, not written as a literal. Compares that to
+`rf_phase_rad`, modulo 2*pi, within the 1e-5 rad tolerance described above.
+On failure, reports the number of TRs that disagree, out of the total, and
+the first few. Calls `acquisition(variant)` in the test body.
+
+**Assumptions:** The expected-phase formula matches the RF phase update in
+`build_segments` in `sequence.py`, read from the source, not confirmed
+against an independent calculation.
+
+#### `test_adc_phase_follows_rf`
+
+**Checks:** Every readout's ADC phase equals its own TR's RF phase, for the
+`default`, `small` and `even_echoes` variants.
+
+**How:** For each readout, compares `adc_phase_rad` to the `rf_phase_rad` of
+the TR with the same `tr_index`, modulo 2*pi, within the 1e-5 rad tolerance
+described above. On failure, reports the number of readouts that disagree,
+out of the total, and the first few. Calls `acquisition(variant)` in the
+test body.
+
+**Assumptions:** None beyond that `tr_index` on a `Readout` and a `Tr`
+identify the same TR, which `analyze` guarantees by construction.
 
 ### 2.7 Timing and raster (`test_timing.py`)
 
