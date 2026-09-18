@@ -647,15 +647,12 @@ that disagree, out of the total, and the range of values found. Calls
 excitation centre to the end of the TR, as `analyze` computes it, not
 confirmed against an independent calculation of the gradient waveform.
 
-This test is an expected failure,
-`pytest.mark.xfail(strict=True, reason="Phase 12: spoiler moment")`, for all
-three variants, until a later pull request fixes the sequence and removes
-the mark. The readout spoilers are sized in `spoiler_events` in
-`sequence.py` as multiples of the readout gradient's flat-top area, one
-multiple for each readout polarity, but the k-space position at the end of
-the echo train is half of the full readout area including its ramps, so the
-two spoilers do not land on the same moment. The end moment on x takes two
-values that differ by about 0.2%: about 849.05 and 850.95 1/m for `default`.
+This test passed for the first time when `spoiler_events` in `sequence.py`
+began to size each readout spoiler from the k-space position after the echo
+train. Before that, the two spoilers were multiples of the readout gradient's
+flat-top area, while the k-space position after the echo train is half of the
+full readout area including its ramps, so the end moment on x took two values
+about 0.2% apart.
 
 #### `test_phase_and_partition_rewound`
 

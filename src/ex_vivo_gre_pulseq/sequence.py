@@ -38,6 +38,10 @@ class GreParams:
 
 DEFAULT_PARAMS = GreParams()
 
+# The gradient moment on the readout axis at the end of every TR, as cycles of phase
+# across one readout voxel.
+SPOILER_CYCLES_PER_VOXEL = 2.5
+
 
 class Encoding(NamedTuple):
     """Matrix sizes, readout bandwidth, and prewinder areas."""
@@ -196,22 +200,31 @@ def readout_events(params: GreParams, system: pp.Opts, enc: Encoding) -> Readout
     )
 
 
-def spoiler_events(readout_gradient, system: pp.Opts) -> tuple:
-    """Return the readout spoiler gradients as (spoiler, reverse-polarity spoiler)."""
-    readout_spoil_gradient_rev_pol = pp.make_trapezoid(
+def spoiler_events(params: GreParams, enc: Encoding, readout_gradient, system: pp.Opts) -> tuple:
+    """Return the readout spoilers as (after a positive last lobe, after a negative last lobe).
+
+    After the echo train, k-space sits at plus or minus half of the readout gradient's
+    area, ramps included, depending on the sign of the last readout lobe. Each spoiler
+    takes k-space from there to the same target, SPOILER_CYCLES_PER_VOXEL cycles of phase
+    across a readout voxel, so every TR ends at the same moment, which RF spoiling
+    needs. Both spoilers take the duration of the longer one.
+    """
+    target_moment = SPOILER_CYCLES_PER_VOXEL * enc.readout_num_voxels / params.readout_fov_m
+    half_readout_area = abs(readout_gradient.area) / 2.0
+
+    after_negative_lobe = pp.make_trapezoid(
         channel="x",
-        area=readout_gradient.flat_area * 3,
+        area=target_moment + half_readout_area,
+        system=system,
+    )
+    after_positive_lobe = pp.make_trapezoid(
+        channel="x",
+        area=target_moment - half_readout_area,
+        duration=pp.calc_duration(after_negative_lobe),
         system=system,
     )
 
-    readout_spoil_gradient = pp.make_trapezoid(
-        channel="x",
-        area=readout_gradient.flat_area * 2,
-        duration=pp.calc_duration(readout_spoil_gradient_rev_pol),
-        system=system,
-    )
-
-    return readout_spoil_gradient, readout_spoil_gradient_rev_pol
+    return after_positive_lobe, after_negative_lobe
 
 
 def segment_line_ranges(phase_num_voxels: float, num_segments: int) -> list[range]:
@@ -310,11 +323,11 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
     ro_adc = readout.adc
     readout_gradient = readout.gradient
     readout_prewinder = readout.prewinder
-    readout_spoil_gradient, readout_spoil_gradient_rev_pol = spoiler_events(
-        readout_gradient, system
+    spoiler_after_positive, spoiler_after_negative = spoiler_events(
+        params, enc, readout_gradient, system
     )
     timing = tr_timing(
-        params, system, rf, pc_adc, readout_gradient, readout_prewinder, readout_spoil_gradient
+        params, system, rf, pc_adc, readout_gradient, readout_prewinder, spoiler_after_positive
     )
 
     rf_phase = 0
@@ -379,16 +392,13 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
                             seq.add_block(readout_gradient, ro_adc, *labels)
                             readout_gradient.amplitude = -readout_gradient.amplitude
 
+                        # The amplitude flips after each readout, so a negative amplitude
+                        # here means that the last readout lobe was positive.
                         if readout_gradient.amplitude < 0:
-                            seq.add_block(
-                                readout_spoil_gradient, phase_rewinder, partition_rewinder
-                            )
+                            spoiler = spoiler_after_positive
                         else:
-                            seq.add_block(
-                                readout_spoil_gradient_rev_pol,
-                                phase_rewinder,
-                                partition_rewinder,
-                            )
+                            spoiler = spoiler_after_negative
+                        seq.add_block(spoiler, phase_rewinder, partition_rewinder)
 
                         if alt_te == 0:
                             seq.add_block(pp.make_delay(timing.tr_delay))
@@ -420,10 +430,8 @@ def _summary_lines(params: GreParams) -> list[str]:
     rf = excitation_pulse(params, system)
     pc_adc = phase_correction_adc(system)
     readout = readout_events(params, system, enc)
-    readout_spoil_gradient, _ = spoiler_events(readout.gradient, system)
-    timing = tr_timing(
-        params, system, rf, pc_adc, readout.gradient, readout.prewinder, readout_spoil_gradient
-    )
+    spoiler, _ = spoiler_events(params, enc, readout.gradient, system)
+    timing = tr_timing(params, system, rf, pc_adc, readout.gradient, readout.prewinder, spoiler)
 
     return [
         "system.adc_raster_time: " + str(system.adc_raster_time),
