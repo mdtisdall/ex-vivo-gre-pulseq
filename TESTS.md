@@ -150,7 +150,7 @@ only the listed values of `GreParams`. `tests/protocols.py` defines them.
 | `even_echoes` | as `small`, with `echoes_per_tr` 2 | Readout polarity and spoiler logic with an even number of echoes |
 | `segments6` | as `small`, with 6 files | A segment split with a remainder |
 | `matrix8` | `min_resolution_m` 0.025 (8 × 8 × 8), 2 files | A short readout, where the ADC can be longer than its block |
-| `bw70` | as `small`, with `readout_bw_hzperpix` 70 | A readout duration whose half is not on the block raster |
+| `bw70` | as `small`, with `readout_bw_hzperpix` 70 | A second readout bandwidth, with a longer readout |
 
 `tests/conftest.py` gives two session fixtures. Each one returns a function
 that takes a variant name and keeps its result for the whole test session:
@@ -559,10 +559,10 @@ the raster and removes these marks.
 and `gx_flat_end_s`, with an absolute tolerance of 1e-9 s. `acquisition()` writes the
 sequence to a `.seq` file and reads it back, and pypulseq stores block times as whole
 microseconds, so a correctly sized ADC lines up with the flat top to within a fraction
-of a microsecond; 1 ns is far below that and far below the ~12 us / ~6 us overruns the
-known sizing bug produces. On failure, reports how many readouts overrun the flat top
-and by how much the worst readout overruns each end. Expected to fail (xfail) for
-`default`, `small` and `matrix8`.
+of a microsecond; 1 ns is far below that and far below the 6 us overrun at each end
+that the sizing bug fixed in #13 produced. On failure, reports how many readouts overrun
+the flat top and by how much the worst readout overruns each end. Expected to fail
+(xfail) for `matrix8`, whose file pypulseq refuses to write (see above).
 
 **Assumptions:** None beyond the conventions of `analyze` stated in
 [2.1](#21-sequence-analysis-test_seq_analysispy).
@@ -578,9 +578,9 @@ and `matrix8` variants.
 amplitudes with 6 significant digits, which limits a correctly sized amplitude's
 round-trip precision to a relative error of at most about 5e-7; 1e-5 is about 20 times
 that, so it comfortably passes a correctly sized readout while still catching the
-~0.1% field-of-view error that the known amplitude bug produces. On failure, reports
+~0.1% field-of-view error that the amplitude bug fixed in #13 produced. On failure, reports
 how many readouts disagree, out of the total, and the worst relative error found.
-Expected to fail (xfail) for `default`, `small` and `matrix8`.
+Expected to fail (xfail) for `matrix8`, whose file pypulseq refuses to write (see above).
 
 **Assumptions:** None beyond the conventions of `analyze` stated in
 [2.1](#21-sequence-analysis-test_seq_analysispy).
@@ -600,7 +600,7 @@ most about 1.3e-4 of a sample, so 1e-3 is about 8 times that round-trip error. O
 failure, reports the common value taken from the first readout compared, how many
 readouts were compared, and the worst deviation from that value. Passes for `default`
 and `small` (the common value is about 67.5 samples). Expected to fail (xfail) for
-`matrix8`, because the sequence does not build at all.
+`matrix8`, whose file pypulseq refuses to write (see above).
 
 **Assumptions:** None beyond the conventions of `analyze` stated in
 [2.1](#21-sequence-analysis-test_seq_analysispy).
