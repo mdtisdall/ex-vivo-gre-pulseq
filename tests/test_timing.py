@@ -8,21 +8,16 @@ they check the sequence still in memory, before it is written to a `.seq` file.
 `test_tr_duration` calls `acquisition(variant)`, so it checks the TR durations of the written
 and read-back files. All three run on the `default`, `small`, `even_echoes`, `matrix8` and
 `bw70` variants. Each fixture function is called inside the test body, not from a fixture
-used only for setup, so a `pytest.mark.xfail(strict=True)` on a test applies even when the
-fixture itself raises.
+used only for setup, so a strict xfail mark would apply even when the fixture itself raises.
 
-The `matrix8` case of all three is an expected failure, marked
-`pytest.mark.xfail(strict=True, reason="Phase 14: timing")`. Its readout gradient lasts
-12530 us, and `tr_timing` in `sequence.py` shifts the second TE by half of that, 6265 us,
-which is not a whole number of the 10 us block raster. In memory, the delay block built from
-that shift is off the raster, so both `check_timing` and the raster check find it directly.
-Writing the file calls pypulseq's own `Sequence.write`, which asserts that every block
-duration is a whole number of the raster and raises `AssertionError` for `matrix8`, so
-`acquisition` re-raises that same error when `test_tr_duration` calls it. A later pull
-request rounds that delay to the raster and removes these marks.
+The `matrix8` case of all three passed for the first time when `tr_timing` in `sequence.py`
+began to round the TE shift delay to the block raster. Its readout gradient lasts 12530 us,
+and half of that, 6265 us, is not a whole number of the 10 us block raster, so the delay
+block was off the raster and pypulseq's `Sequence.write` refused the file.
 
-`test_short_tr_raises` and `test_write_refuses_timing_errors` are also expected failures now,
-for reasons described in their own docstrings, both marked the same way.
+`test_short_tr_raises` and `test_write_refuses_timing_errors` passed for the first time when
+`tr_timing` began to check TR itself and `write_segments` began to run the timing check
+before it writes.
 """
 
 import collections
@@ -36,7 +31,7 @@ _TIMING_VARIANTS = [
     "default",
     "small",
     "even_echoes",
-    pytest.param("matrix8", marks=pytest.mark.xfail(strict=True, reason="Phase 14: timing")),
+    "matrix8",
     "bw70",
 ]
 
@@ -140,24 +135,20 @@ def test_tr_duration(acquisition, variant: str) -> None:
         )
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 14: timing")
 def test_short_tr_raises() -> None:
     """`build_segments(GreParams(tr_s=0.02))` raises `ValueError`, with a message that
     contains "TR", so that a user who hits this can tell that TR is the problem.
 
     A TR of 20 ms is too short for the default echo train: the blocks before the TR delay
-    already take longer than that, so the delay pypulseq computes is negative. Today that
-    delay reaches `pypulseq.make_delay`, which raises `ValueError("Delay -22.64 ms is
-    invalid")` -- a `ValueError`, but with a message that does not mention TR at all, so
-    this is an expected failure until `sequence.py` checks TR itself and raises its own,
-    clearer message.
+    already take longer than that. Before `tr_timing` checked TR itself, the negative delay
+    reached `pypulseq.make_delay`, which raised `ValueError("Delay -22.64 ms is invalid")`,
+    a message that does not mention TR.
     """
     with pytest.raises(ValueError) as exc_info:
         build_segments(GreParams(tr_s=0.02))
     assert "TR" in str(exc_info.value)
 
 
-@pytest.mark.xfail(strict=True, reason="Phase 14: timing")
 def test_write_refuses_timing_errors(tmp_path) -> None:
     """`write_segments` raises `ValueError`, and writes no `.seq` file, for a sequence that
     pypulseq's own `check_timing` reports an error for, even when every block duration is
@@ -179,9 +170,8 @@ def test_write_refuses_timing_errors(tmp_path) -> None:
     Confirms first that `check_timing` reports an error for this sequence, that the block's
     stored duration is on the raster, and that plain `seq.write` accepts the file without
     raising. Then checks that `write_segments` raises `ValueError`, and that no `.seq` file
-    exists in `tmp_path` afterwards. Today `write_segments` runs no timing check of its own
-    before it calls `seq.write` for each sequence, so it also accepts the file: this is an
-    expected failure until `write_segments` checks timing itself.
+    exists in `tmp_path` afterwards. Before `write_segments` ran the timing check itself, it
+    accepted the file too.
     """
     system = pp.Opts(adc_dead_time=10e-6)
     adc = pp.make_adc(

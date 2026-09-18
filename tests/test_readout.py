@@ -13,31 +13,22 @@ that, the dwell time was rounded up to the ADC raster but the flat top and the g
 amplitude came from the unrounded bandwidth, so the ADC ran about 6 us past each end of
 the flat top and the field of view was about 0.1% off.
 
-The `matrix8` cases are still expected failures, now for a different reason. Its
-readout gradient lasts 12530 us, and `tr_timing` shifts the second TE by half of that,
-6265 us, which is not a whole number of block raster steps, so pypulseq refuses to write
-the file. A later pull request rounds that delay to the raster.
+The `matrix8` checks passed for the first time when `tr_timing` began to round the TE
+shift delay to the block raster. Its readout gradient lasts 12530 us, and half of that,
+6265 us, is not a whole number of block raster steps, so pypulseq refused to write the
+file before.
 """
 
 import pytest
 from protocols import ProtocolRun
 
-_VARIANTS = [
-    "default",
-    "small",
-    pytest.param(
-        "matrix8",
-        marks=pytest.mark.xfail(
-            strict=True, reason="Phase 14: TE shift delay off the block raster"
-        ),
-    ),
-]
+_VARIANTS = ["default", "small", "matrix8"]
 
 # Absolute tolerance (s) for the ADC to be inside the readout gradient's flat top.
 # `acquisition()` writes the sequence to a `.seq` file and reads it back, and pypulseq
 # stores block times as whole microseconds, so a correctly sized ADC lines up with the
 # flat top to within a fraction of a microsecond. 1 ns is far below that and far below the
-# ~12 us / ~6 us overruns that the known sizing bug produces.
+# 6 us overrun at each end that the sizing bug fixed in #13 produced.
 _FLAT_TOP_TOLERANCE_S = 1e-9
 
 
@@ -110,11 +101,24 @@ def test_k_step_matches_fov(acquisition, variant: str) -> None:
         )
 
 
-# Tolerance, in samples, for the fractional sample index where kx = 0 to line up between a
-# positive readout and a mirrored negative readout. An earlier measurement found that
-# writing a sequence to a `.seq` file and reading it back moves `kx_zero_sample` by at most
-# about 1.3e-4 of a sample, so 1e-3 is about 8 times that round-trip error.
-_SYMMETRY_TOLERANCE_SAMPLES = 1e-3
+# Round-trip allowance, in samples, for the fractional sample index where kx = 0. An
+# earlier measurement found that writing a sequence to a `.seq` file and reading it back
+# moves `kx_zero_sample` by at most about 1.3e-4 of a sample, so 1e-3 is about 8 times that.
+_SYMMETRY_ROUND_TRIP_SAMPLES = 1e-3
+
+
+def _symmetry_tolerance_samples(run: ProtocolRun, dwell_s: float) -> float:
+    """Return the tolerance, in samples, for a positive readout and a mirrored negative
+    readout to put kx = 0 on the same sample.
+
+    pypulseq puts the ADC delay on the RF raster, so the ADC can sit up to half a raster
+    step off the center of the flat top. That moves the kx = 0 sample one way on a
+    positive readout and the other way on a mirrored negative one, so the two can differ
+    by up to one raster step, `rf_raster_time / dwell_s` samples. The round-trip
+    allowance comes on top.
+    """
+    rf_raster_s = run.sequences[0].system.rf_raster_time
+    return rf_raster_s / dwell_s + _SYMMETRY_ROUND_TRIP_SAMPLES
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
@@ -122,7 +126,7 @@ def test_kx_zero_sample_symmetric(acquisition, variant: str) -> None:
     """Checks that positive and negative readouts are symmetric about k = 0: for every
     readout with a `kx_zero_sample` (the fractional sample index where kx crosses zero),
     `kx_zero_sample` on a positive readout and `num_samples - 1 - kx_zero_sample` on a
-    negative readout must all be equal, within `_SYMMETRY_TOLERANCE_SAMPLES`.
+    negative readout must all be equal, within `_symmetry_tolerance_samples`.
 
     On failure, reports the common value taken from the first readout, how many readouts
     were compared, and the worst deviation from that value.
@@ -140,11 +144,12 @@ def test_kx_zero_sample_symmetric(acquisition, variant: str) -> None:
 
     assert values, "no readout in this variant has a kx_zero_sample to compare"
 
+    tolerance = _symmetry_tolerance_samples(run, run.analysis.readouts[0].dwell_s)
     reference = values[0]
     worst_deviation = max(abs(value - reference) for value in values)
-    if worst_deviation > _SYMMETRY_TOLERANCE_SAMPLES:
+    if worst_deviation > tolerance:
         pytest.fail(
             f"kx_zero_sample is not symmetric about k = 0: common value {reference:.6f} "
             f"samples from the first of {len(values)} readouts compared, worst deviation "
-            f"{worst_deviation:.6f} samples"
+            f"{worst_deviation:.6f} samples, tolerance {tolerance:.6f} samples"
         )

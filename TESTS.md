@@ -542,12 +542,10 @@ that, the dwell time was rounded up to the ADC raster time while the flat top an
 gradient amplitude came from the unrounded bandwidth, so the ADC ran about 6 us past
 each end of the flat top and the field of view was about 0.1% off.
 
-The `matrix8` cases are still expected failures, and are marked
-`pytest.mark.xfail(strict=True, reason="Phase 14: TE shift delay off the block
-raster")`. That variant's readout gradient lasts 12530 us, and `tr_timing` shifts the
-second TE by half of it, 6265 us, which is not a whole number of block raster steps, so
-pypulseq's `Sequence.write` refuses the file. A later pull request rounds that delay to
-the raster and removes these marks.
+The `matrix8` cases passed for the first time when `tr_timing` began to round the TE
+shift delay to the block raster. That variant's readout gradient lasts 12530 us, and
+half of it, 6265 us, is not a whole number of block raster steps, so pypulseq's
+`Sequence.write` refused the file before.
 
 #### `test_adc_inside_flat_top`
 
@@ -561,8 +559,7 @@ sequence to a `.seq` file and reads it back, and pypulseq stores block times as 
 microseconds, so a correctly sized ADC lines up with the flat top to within a fraction
 of a microsecond; 1 ns is far below that and far below the 6 us overrun at each end
 that the sizing bug fixed in #13 produced. On failure, reports how many readouts overrun
-the flat top and by how much the worst readout overruns each end. Expected to fail
-(xfail) for `matrix8`, whose file pypulseq refuses to write (see above).
+the flat top and by how much the worst readout overruns each end.
 
 **Assumptions:** None beyond the conventions of `analyze` stated in
 [2.1](#21-sequence-analysis-test_seq_analysispy).
@@ -580,7 +577,6 @@ round-trip precision to a relative error of at most about 5e-7; 1e-5 is about 20
 that, so it comfortably passes a correctly sized readout while still catching the
 ~0.1% field-of-view error that the amplitude bug fixed in #13 produced. On failure, reports
 how many readouts disagree, out of the total, and the worst relative error found.
-Expected to fail (xfail) for `matrix8`, whose file pypulseq refuses to write (see above).
 
 **Assumptions:** None beyond the conventions of `analyze` stated in
 [2.1](#21-sequence-analysis-test_seq_analysispy).
@@ -594,13 +590,18 @@ the `default`, `small` and `matrix8` variants.
 
 **How:** For each readout with a `kx_zero_sample` (not `None`), computes that value or
 its mirror image, depending on the sign of `gx_amplitude`, and checks that every one of
-these values is within 1e-3 of a sample of the first. An earlier measurement found that
-writing a sequence to a `.seq` file and reading it back moves `kx_zero_sample` by at
-most about 1.3e-4 of a sample, so 1e-3 is about 8 times that round-trip error. On
-failure, reports the common value taken from the first readout compared, how many
-readouts were compared, and the worst deviation from that value. Passes for `default`
-and `small` (the common value is about 67.5 samples). Expected to fail (xfail) for
-`matrix8`, whose file pypulseq refuses to write (see above).
+these values is within a tolerance of the first. The tolerance is
+`rf_raster_time / dwell` samples plus 1e-3 of a sample. pypulseq puts the ADC delay on
+the RF raster (1 us), so the ADC can sit up to half a raster step off the center of the
+flat top, which moves the kx = 0 sample one way on a positive readout and the other way
+on a mirrored negative one. The two can therefore differ by up to one raster step, and
+no ADC delay can do better. The extra 1e-3 of a sample allows for the `.seq` round
+trip, which an earlier measurement found moves `kx_zero_sample` by at most about 1.3e-4
+of a sample. The tolerance is about 0.012 samples for `default` and `small` (dwell
+92 us), whose ADC is centered exactly, and about 0.0023 samples for `matrix8` (dwell
+781.3 us), whose ADC sits 0.4 us off center. On failure, reports the common value taken
+from the first readout compared, how many readouts were compared, the worst deviation
+from that value, and the tolerance.
 
 **Assumptions:** None beyond the conventions of `analyze` stated in
 [2.1](#21-sequence-analysis-test_seq_analysispy).
@@ -714,20 +715,17 @@ check the sequence still in memory, before it is written to a `.seq` file.
 `test_tr_duration` runs on the same variants, through the `acquisition` fixture, so it
 checks the TR durations of the written and read-back files. `built(variant)` and
 `acquisition(variant)` are called in each test body, not in a fixture, so a strict xfail
-mark applies even when the fixture itself raises.
+mark would apply even when the fixture itself raises.
 
-The `matrix8` case of all three is an expected failure, marked
-`pytest.mark.xfail(strict=True, reason="Phase 14: timing")`. That variant's readout
-gradient lasts 12530 us, and `tr_timing` in `sequence.py` shifts the second TE by half of
-that, 6265 us, which is not a whole number of the 10 us block raster. In memory, the delay
-block built from that shift is off the raster, so `check_timing` and the raster check both
-find it directly. Writing the file calls pypulseq's own `Sequence.write`, which asserts
-that every block duration is a whole number of the raster and raises `AssertionError` for
-`matrix8`, so `acquisition` re-raises that same error when `test_tr_duration` calls it. A
-later pull request rounds that delay to the raster and removes these marks.
+The `matrix8` case of all three passed for the first time when `tr_timing` in
+`sequence.py` began to round the TE shift delay to the block raster. That variant's
+readout gradient lasts 12530 us, and half of it, 6265 us, is not a whole number of the
+10 us block raster, so the delay block was off the raster and pypulseq's own
+`Sequence.write` refused the file.
 
 `test_short_tr_raises` and `test_write_refuses_timing_errors` are single, unparametrized
-tests, each an expected failure now for its own reason, marked the same way.
+tests. They passed for the first time when `tr_timing` began to check TR itself and
+`write_segments` began to run the timing check before it writes.
 
 #### `test_timing_check_passes`
 
@@ -738,7 +736,7 @@ that `built(variant)` returns, for the `default`, `small`, `even_echoes`, `matri
 **How:** Calls `seq.check_timing()` on every sequence `built(variant)` returns. On
 failure, reports the number of files with an error, the number of errors in each, and a
 count of those errors by `error_type`, instead of the full error listing, which can run to
-thousands of lines. Expected to fail (xfail) for `matrix8`.
+thousands of lines.
 
 **Assumptions:** None beyond `check_timing` itself being a correct implementation of
 pypulseq's timing rules.
@@ -755,7 +753,7 @@ pypulseq's own `check_timing` uses for the same comparison (`div_check` in
 `pypulseq/check_timing.py` treats a step within `1e-6` of a whole number as on-raster), so
 this test finds exactly the blocks that pypulseq's own check would flag. On failure,
 reports how many blocks are off the raster, out of the total, and up to 5 examples with
-their duration in us. Expected to fail (xfail) for `matrix8`.
+their duration in us.
 
 **Assumptions:** None beyond `seq.block_durations` and `seq.system.block_duration_raster`
 correctly reflecting the block timing pypulseq stores.
@@ -772,8 +770,7 @@ number of the 10 us block raster (see
 [`test_block_durations_on_raster`](#test_block_durations_on_raster)), so a correctly built
 TR matches `tr_s` to within a fraction of that 10 us step, far better than this tolerance.
 On failure, reports how many TRs disagree, out of the total, and the worst absolute error
-found, in us. Expected to fail (xfail) for `matrix8`, because `acquisition("matrix8")`
-raises `AssertionError` from pypulseq's own `Sequence.write` before any TR can be measured.
+found, in us.
 
 **Assumptions:** None beyond `Tr.duration_s` correctly reflecting the sum of the TR's
 block durations, which `seq_analysis.py` computes from `analyze`'s own conventions.
@@ -786,11 +783,9 @@ that contains "TR", so a user who hits this can tell that TR is the problem.
 **How:** Calls `build_segments` with a TR of 20 ms, too short for the default echo train,
 inside `pytest.raises(ValueError)`, and checks that `"TR"` is in the exception's message.
 
-**Assumptions:** None. Today the delay pypulseq computes for a TR this short is negative,
-and reaches `pypulseq.make_delay`, which raises `ValueError("Delay -22.64 ms is
-invalid")`: a `ValueError`, but with a message that does not mention TR. This is an
-expected failure (xfail) until `sequence.py` checks TR itself and raises its own, clearer
-message.
+**Assumptions:** None. Before `tr_timing` checked TR itself, the negative delay reached
+`pypulseq.make_delay`, which raised `ValueError("Delay -22.64 ms is invalid")`, a
+message that does not mention TR.
 
 #### `test_write_refuses_timing_errors`
 
@@ -812,10 +807,8 @@ file without raising), then checks that `write_segments` raises `ValueError` and
 `.seq` file exists in `tmp_path` afterwards.
 
 **Assumptions:** None beyond pypulseq's `register_adc_event` continuing to clamp a
-registered ADC's delay to at least the system's ADC dead time. Today `write_segments` runs
-no timing check of its own before it calls `seq.write` for each sequence, so it accepts
-this file too: this is an expected failure (xfail) until `write_segments` checks timing
-itself.
+registered ADC's delay to at least the system's ADC dead time. Before `write_segments`
+ran the timing check itself, it accepted this file too.
 
 ### 2.8 Review report (`test_report.py`)
 
