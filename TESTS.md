@@ -706,3 +706,201 @@ identify the same TR, which `analyze` guarantees by construction.
 ### 2.7 Timing and raster (`test_timing.py`)
 
 No tests yet.
+
+### 2.8 Review report (`test_report.py`)
+
+These tests check `ex_vivo_gre_pulseq.report`, the module behind the
+`ex-vivo-gre-report` command, which builds the sequence, writes and reads
+back its files, analyses them, and writes one self-contained HTML page with
+an "Acquisition summary" card and an "Echo and polarity map" card (a
+kx-vs-time chart and an ECO/polarity table for the four TR types that
+acquire the first phase and partition line). The point of the report is to
+compare the numbers it prints on two git branches. Rather than the
+`acquisition` fixture, these tests call `report.build_report_data` directly
+on a small variant, `GreParams(phase_fov_m=0.024, partition_fov_m=0.024,
+num_segments=2)` (the same parameters as the `small` protocol variant),
+since `report.py` runs its own build/write/read-back/analyze pipeline and
+does not take an already-analysed sequence.
+
+#### `test_report_data_matches_analysis`
+
+**Checks:** `build_report_data` on the small variant returns a TE list of
+the length `2 * echoes_per_tr`, the same number of files as `write_segments`
+wrote, a measured TR range that matches the TRs `analyze` reports, and an
+ADC-inside-flat-top flag that matches an independent computation from
+`analyze`'s output.
+
+**How:** Uses the `acquisition` fixture's `"small"` variant (defined with
+the same parameters) to get an independent `analyze` result, and separately
+calls `report.build_report_data` with the same `GreParams`. Compares the
+length of `data.echoes.te_ms` and `data.echoes.eco_values` to
+`2 * echoes_per_tr`, `data.protocol.num_files` to the number of paths
+`write_segments` returned, `data.timing.tr_measured_min_s` and
+`tr_measured_max_s` to the min and max of `tr.duration_s` over
+`run.analysis.trs`, and `data.checks.adc_inside_flat_top_all` to a flag
+computed by hand from `run.analysis.readouts`, the same way
+`tests/test_readout.py`'s `test_adc_inside_flat_top` does, with the same
+1e-9 s tolerance.
+
+**Assumptions:** The small variant's `GreParams` matches
+`tests/protocols.py`'s `"small"` entry exactly; if the two drift apart, the
+two builds are no longer of the same protocol.
+
+#### `test_main_writes_self_contained_html`
+
+**Checks:** `report.main` writes an HTML file that starts with
+`<!DOCTYPE html>`, contains the sequence name and every TE value it
+computed, and has no `http://` or `https://` reference, for the small
+variant.
+
+**How:** Calls `report.main` with an output path and `--phase_fov_m`,
+`--partition_fov_m` and `--num_segments` set to the small variant's values,
+then reads the written file back as text. Checks the file starts with the
+doctype and contains `report.SEQUENCE_NAME`. Separately calls
+`report.build_report_data` on the same parameters and checks that each of
+its `echoes.te_ms` values, formatted the same way the report itself formats
+them (3 decimal digits, comma thousands separator), appears in the file.
+Checks that neither `"http://"` nor `"https://"` appears anywhere in the
+file, since the report must be self-contained.
+
+**Assumptions:** The report formats a TE value with 3 decimal digits, read
+from `report.py`'s own formatting helper, not otherwise guaranteed by an
+interface; if that formatting changes, this test's expected string must
+change with it.
+
+#### `test_cli_override_changes_echo_count`
+
+**Checks:** A `--echoes_per_tr` command-line override reaches the report:
+the TE values written to the page are those of the overridden protocol, not
+the small variant's own `echoes_per_tr`.
+
+**How:** Calls `report.main` with the small variant's parameters plus
+`--echoes_per_tr 2`, then separately calls `report.build_report_data` with
+`echoes_per_tr=2` and with the small variant's own `echoes_per_tr`, and
+checks that the two calls produce a different number of TE values. Checks
+that every TE value from the overridden call, formatted the same way as in
+`test_main_writes_self_contained_html`, appears in the written file.
+
+**Assumptions:** The small variant's own `echoes_per_tr` differs from 2 (it
+is 3, from `GreParams`'s default), so the two calls are expected to differ.
+
+#### `test_echo_polarity_traces_cover_four_tr_types`
+
+**Checks:** The echo/polarity chart's data has exactly four traces (the four
+TR types that acquire the first (LIN, PAR) line), and each trace has
+`echoes_per_tr` echo markers and `echoes_per_tr` readout indices, one per
+lobe of that TR.
+
+**How:** Calls `report.build_report_data` on the small variant and checks
+`len(data.echo_polarity.traces) == 4`, and for each trace,
+`len(trace.echo_t_ms)` and `len(trace.readout_indices)` both equal
+`run.params.echoes_per_tr` (from the `acquisition` fixture's `"small"`
+variant, used only for `run.params`).
+
+**Assumptions:** None beyond `_SMALL_PARAMS`/`"small"` staying in sync
+(shared with the other tests in this file).
+
+#### `test_echo_polarity_trace_kx_matches_analysis`
+
+**Checks:** For every readout of the four charted TRs, the chart's kx value
+at that readout's first and last ADC sample time equals
+`Readout.k_first[0]` and `k_last[0]` from an independent `analyze` call,
+within 1e-6 1/m.
+
+**How:** Calls `report.build_report_data` on the small variant. For each
+trace and each of its `readout_indices`/`sample_kx_per_m` pairs, looks up
+the same-index readout in the `acquisition` fixture's `"small"` variant
+(`run.analysis.readouts`) and compares with `pytest.approx(..., abs=1e-6)`.
+Also checks the total number of readouts compared is `4 * echoes_per_tr`,
+so the loop did not silently check zero readouts.
+
+**Assumptions:** `report.build_report_data`'s own build/write/read-back
+pipeline produces the same `Acquisition.readouts` order and values (up to
+float round-off) as the `acquisition` fixture's independent build of the
+same `GreParams`, the same assumption `test_report_data_matches_analysis`
+makes for other fields.
+
+#### `test_echo_polarity_rows_increase_and_have_opposite_polarity`
+
+**Checks:** The ECO/polarity table has `2 * echoes_per_tr` rows, one per
+ECO value with strictly increasing echo time, and in every row the readout
+gradient polarity and REV label for the TR type that starts positive are
+the opposite of the TR type that starts negative.
+
+**How:** Calls `report.build_report_data` on the small variant and checks
+`len(data.echo_polarity.rows) == 2 * echoes_per_tr`, that consecutive
+`row.te_ms` values are strictly increasing (`itertools.pairwise`), and for
+every row that `row.pos_start_polarity == -row.neg_start_polarity` and
+`row.pos_start_rev != row.neg_start_rev`.
+
+**Assumptions:** None beyond `_SMALL_PARAMS`/`"small"` staying in sync.
+
+#### `test_main_writes_echo_polarity_card`
+
+**Checks:** `report.main` writes a second card headed "Echo and polarity
+map" with an inline `<svg` chart, and the page is still self-contained (no
+`http://` or `https://` reference), for the small variant.
+
+**How:** Calls `report.main` with the small variant's parameters, reads the
+written file back as text, and checks it contains `"Echo and polarity
+map"` and `"<svg"`, and neither `"http://"` nor `"https://"`.
+
+**Assumptions:** None beyond the card's heading text staying
+`"Echo and polarity map"`.
+
+#### `test_echo_polarity_y_axis_ticks_are_round_and_include_zero`
+
+**Checks:** The kx-vs-time chart's y-axis ticks are evenly spaced by a round
+step (1, 2 or 5 times a power of ten) and include kx = 0, since every echo
+marker sits on it.
+
+**How:** Calls `report.build_report_data` on the small variant, gathers
+every `curve_kx_per_m` value across the chart's traces, and calls
+`report._nice_ticks` on their min/max with `include_zero=True` (the same
+call `report._echo_polarity_svg` makes). Checks `0.0 in ticks`, that
+consecutive ticks are equally spaced (`itertools.pairwise`), and that the
+step's leading digit (the step divided by its own power of ten) is within
+1e-9 of 1, 2 or 5.
+
+**Assumptions:** None beyond `report._nice_ticks` staying the function
+`_echo_polarity_svg` uses to compute the y-axis ticks.
+
+#### `test_readout_edge_zoom_matches_analysis`
+
+**Checks:** The readout-edge zoom's ADC/flat-top margins for the first
+readout of the first TR type equal `adc_start_s - gx_flat_start_s` and
+`gx_flat_end_s - adc_end_s` computed by hand from an independent `analyze`
+result, and its gradient amplitude, flat-top edges and ADC window match
+that same readout.
+
+**How:** Calls `report.build_report_data` on the small variant to get
+`data.echo_polarity.edge_zoom`. Separately, from the `acquisition`
+fixture's `"small"` variant, looks up `run.analysis.trs[0]` (the first TR)
+and its first readout, `run.analysis.readouts[first_tr.readout_indices[0]]`,
+and computes `expected_start_margin = adc_start_s - gx_flat_start_s` and
+`expected_end_margin = gx_flat_end_s - adc_end_s` from it. Compares these
+to `zoom.start_margin_s` and `zoom.end_margin_s` with
+`pytest.approx(..., abs=1e-9)`, and compares `zoom.gx_amplitude_hz_per_m`,
+`zoom.gx_flat_start_s`, `zoom.gx_flat_end_s`, `zoom.adc_start_s` and
+`zoom.adc_end_s` to the same readout's fields with `pytest.approx`.
+
+**Assumptions:** `report.build_report_data`'s own build/write/read-back
+pipeline produces the same first TR and first readout (up to float
+round-off) as the `acquisition` fixture's independent build of the same
+`GreParams`, the same assumption `test_echo_polarity_trace_kx_matches_analysis`
+makes.
+
+#### `test_main_writes_readout_edge_zoom_panel`
+
+**Checks:** `report.main` writes the "Readout edge (zoom)" heading and
+exactly two inline `<svg` charts (the main kx-vs-time chart and the zoom
+chart), and the page is still self-contained.
+
+**How:** Calls `report.main` with the small variant's parameters, reads
+the written file back as text, and checks it contains `"Readout edge
+(zoom)"`, that `text.count("<svg")` is 2, and that neither `"http://"` nor
+`"https://"` appears.
+
+**Assumptions:** None beyond the card having exactly two `<svg>` charts in
+total (the main chart and the zoom chart) and the zoom heading text staying
+`"Readout edge (zoom)"`.

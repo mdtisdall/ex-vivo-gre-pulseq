@@ -12,6 +12,7 @@ dependencies = [
 
 [project.scripts]
 ex-vivo-gre = "ex_vivo_gre_pulseq.sequence:main"
+ex-vivo-gre-report = "ex_vivo_gre_pulseq.report:main"
 
 [build-system]
 requires = ["hatchling"]
