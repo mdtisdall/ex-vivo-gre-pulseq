@@ -14,15 +14,12 @@ sequence still in memory. `acquisition(variant)` is called in each test body, no
 fixture, so a `pytest.mark.xfail(strict=True)` on a test is reported as xfailed rather
 than as an error.
 
-`test_readout_moment_same_every_tr` is marked `pytest.mark.xfail(strict=True)`. An
-independent measurement of the read-back `default` sequence found the end moment on x
-takes exactly two values, about 849.048 and 850.953 1/m, a difference of about 0.2%,
-for every variant this module checks. `spoiler_events` in `sequence.py` sizes the two
-readout spoilers (one for each readout polarity) as multiples of the readout gradient's
-flat-top area, but the k-space position at the end of the echo train is half of the full
-readout area including its ramps, so the spoiler that follows a positive-polarity
-readout and the one that follows a negative-polarity readout do not land on the same
-moment.
+`test_readout_moment_same_every_tr` passed for the first time when `spoiler_events` in
+`sequence.py` began to size each readout spoiler from the k-space position after the
+echo train. Before that, the two spoilers were multiples of the readout gradient's
+flat-top area, while the k-space position after the echo train is half of the full
+readout area including its ramps, so the end moment on x took two values about 0.2%
+apart.
 """
 
 import math
@@ -65,7 +62,6 @@ def _expected_rf_phase_rad(tr_index: int, inc_deg: float) -> float:
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
-@pytest.mark.xfail(strict=True, reason="Phase 12: spoiler moment")
 def test_readout_moment_same_every_tr(acquisition, variant: str) -> None:
     """Every TR of the variant ends at the same gradient moment on the readout (x)
     axis, within `_MOMENT_TOL`.
@@ -73,11 +69,6 @@ def test_readout_moment_same_every_tr(acquisition, variant: str) -> None:
     Compares every TR's `end_moment[0]` to the first TR's, and fails with the number
     of TRs that disagree, out of the total, and the range of values found, if any
     exceed the tolerance.
-
-    Known to fail: the two readout spoilers (one per readout polarity) are sized as
-    multiples of the readout gradient's flat-top area, but the k-space position at the
-    end of the echo train includes the ramps, so the moments after the two spoilers
-    differ by about 0.2% (about 849.05 and 850.95 1/m for `default`).
     """
     run = acquisition(variant)
     trs = run.analysis.trs
