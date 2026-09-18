@@ -702,7 +702,120 @@ identify the same TR, which `analyze` guarantees by construction.
 
 ### 2.7 Timing and raster (`test_timing.py`)
 
-No tests yet.
+These tests check that pypulseq's own timing rules hold for the built sequence: that
+`check_timing` passes, that every block duration is a whole number of block raster steps,
+and that every TR lasts exactly the requested TR. They also check that a TR too short for
+the echo train fails with a message a user can act on, and that `write_segments` refuses a
+sequence with a timing error before it writes a file.
+
+`test_timing_check_passes` and `test_block_durations_on_raster` run on the `default`,
+`small`, `even_echoes`, `matrix8` and `bw70` variants, through the `built` fixture, so they
+check the sequence still in memory, before it is written to a `.seq` file.
+`test_tr_duration` runs on the same variants, through the `acquisition` fixture, so it
+checks the TR durations of the written and read-back files. `built(variant)` and
+`acquisition(variant)` are called in each test body, not in a fixture, so a strict xfail
+mark applies even when the fixture itself raises.
+
+The `matrix8` case of all three is an expected failure, marked
+`pytest.mark.xfail(strict=True, reason="Phase 14: timing")`. That variant's readout
+gradient lasts 12530 us, and `tr_timing` in `sequence.py` shifts the second TE by half of
+that, 6265 us, which is not a whole number of the 10 us block raster. In memory, the delay
+block built from that shift is off the raster, so `check_timing` and the raster check both
+find it directly. Writing the file calls pypulseq's own `Sequence.write`, which asserts
+that every block duration is a whole number of the raster and raises `AssertionError` for
+`matrix8`, so `acquisition` re-raises that same error when `test_tr_duration` calls it. A
+later pull request rounds that delay to the raster and removes these marks.
+
+`test_short_tr_raises` and `test_write_refuses_timing_errors` are single, unparametrized
+tests, each an expected failure now for its own reason, marked the same way.
+
+#### `test_timing_check_passes`
+
+**Checks:** pypulseq's own `check_timing` reports no error for every in-memory sequence
+that `built(variant)` returns, for the `default`, `small`, `even_echoes`, `matrix8` and
+`bw70` variants.
+
+**How:** Calls `seq.check_timing()` on every sequence `built(variant)` returns. On
+failure, reports the number of files with an error, the number of errors in each, and a
+count of those errors by `error_type`, instead of the full error listing, which can run to
+thousands of lines. Expected to fail (xfail) for `matrix8`.
+
+**Assumptions:** None beyond `check_timing` itself being a correct implementation of
+pypulseq's timing rules.
+
+#### `test_block_durations_on_raster`
+
+**Checks:** Every block duration of every in-memory sequence from `built(variant)` is a
+whole number of `seq.system.block_duration_raster` (10 us) steps, for the `default`,
+`small`, `even_echoes`, `matrix8` and `bw70` variants.
+
+**How:** For each block, divides its duration by `block_duration_raster` and compares the
+result to the nearest whole number, within `1e-6` of a step. This matches the tolerance
+pypulseq's own `check_timing` uses for the same comparison (`div_check` in
+`pypulseq/check_timing.py` treats a step within `1e-6` of a whole number as on-raster), so
+this test finds exactly the blocks that pypulseq's own check would flag. On failure,
+reports how many blocks are off the raster, out of the total, and up to 5 examples with
+their duration in us. Expected to fail (xfail) for `matrix8`.
+
+**Assumptions:** None beyond `seq.block_durations` and `seq.system.block_duration_raster`
+correctly reflecting the block timing pypulseq stores.
+
+#### `test_tr_duration`
+
+**Checks:** Every TR in `acquisition(variant).analysis.trs` lasts `params.tr_s`, for the
+`default`, `small`, `even_echoes`, `matrix8` and `bw70` variants.
+
+**How:** Compares each TR's `duration_s` to `run.params.tr_s`, with an absolute tolerance
+of `1e-7` s. `build_segments` computes the TR delay so that the block durations of one TR
+add up to `tr_s`, and a correctly built sequence stores every block duration as a whole
+number of the 10 us block raster (see
+[`test_block_durations_on_raster`](#test_block_durations_on_raster)), so a correctly built
+TR matches `tr_s` to within a fraction of that 10 us step, far better than this tolerance.
+On failure, reports how many TRs disagree, out of the total, and the worst absolute error
+found, in us. Expected to fail (xfail) for `matrix8`, because `acquisition("matrix8")`
+raises `AssertionError` from pypulseq's own `Sequence.write` before any TR can be measured.
+
+**Assumptions:** None beyond `Tr.duration_s` correctly reflecting the sum of the TR's
+block durations, which `seq_analysis.py` computes from `analyze`'s own conventions.
+
+#### `test_short_tr_raises`
+
+**Checks:** `build_segments(GreParams(tr_s=0.02))` raises `ValueError`, with a message
+that contains "TR", so a user who hits this can tell that TR is the problem.
+
+**How:** Calls `build_segments` with a TR of 20 ms, too short for the default echo train,
+inside `pytest.raises(ValueError)`, and checks that `"TR"` is in the exception's message.
+
+**Assumptions:** None. Today the delay pypulseq computes for a TR this short is negative,
+and reaches `pypulseq.make_delay`, which raises `ValueError("Delay -22.64 ms is
+invalid")`: a `ValueError`, but with a message that does not mention TR. This is an
+expected failure (xfail) until `sequence.py` checks TR itself and raises its own, clearer
+message.
+
+#### `test_write_refuses_timing_errors`
+
+**Checks:** `write_segments` raises `ValueError`, and writes no `.seq` file, for a
+sequence that pypulseq's own `check_timing` reports an error for, even when every block
+duration is already a whole number of the block raster, so pypulseq's own `Sequence.write`
+does not refuse the file on its own.
+
+**How:** Builds a single block with an ADC event whose `delay` is set to 0.0, below the
+system's 10 us ADC dead time, before the block is added. pypulseq's block library always
+stores an ADC delay of at least the dead time, so the delay used to size the block when it
+was added (0.0, before the clamp) and the delay `check_timing` reads back from the library
+afterwards (10 us, the clamped value) disagree. `check_timing` reports this as a
+BLOCK_DURATION_MISMATCH error and a POST_ADC_DEAD_TIME error, and the block's own stored
+duration is still exactly 2 block raster steps, so plain `seq.write` accepts the file, with
+only a warning printed. The test confirms all three of these first (`check_timing` reports
+an error, the block's stored duration is on the raster, and plain `seq.write` accepts the
+file without raising), then checks that `write_segments` raises `ValueError` and that no
+`.seq` file exists in `tmp_path` afterwards.
+
+**Assumptions:** None beyond pypulseq's `register_adc_event` continuing to clamp a
+registered ADC's delay to at least the system's ADC dead time. Today `write_segments` runs
+no timing check of its own before it calls `seq.write` for each sequence, so it accepts
+this file too: this is an expected failure (xfail) until `write_segments` checks timing
+itself.
 
 ### 2.8 Review report (`test_report.py`)
 
