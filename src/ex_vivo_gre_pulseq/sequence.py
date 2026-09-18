@@ -1,6 +1,7 @@
 """Build and write the multi-echo 3D GRE sequence as segmented Pulseq files."""
 
 import argparse
+import collections
 import pathlib
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -184,12 +185,14 @@ def readout_events(params: GreParams, system: pp.Opts, enc: Encoding) -> Readout
 
     # Center the ADC on the flat top of the readout gradient. pypulseq's timing check
     # wants the ADC delay on the RF raster, and half of the spare flat top can fall
-    # between two raster steps, so round down, which keeps the ADC inside the flat top.
+    # between two raster steps, so round to the nearest step. That moves the ADC by at
+    # most half a step, and never by more than the spare flat top on that side, so the
+    # ADC stays inside the flat top and as close to its center as the raster allows.
     adc_centered_delay = (
         readout_gradient.rise_time + (readout_gradient.flat_time - adc_duration) / 2.0
     )
     ro_adc.delay = system.rf_raster_time * np.floor(
-        adc_centered_delay / system.rf_raster_time + 1e-6
+        adc_centered_delay / system.rf_raster_time + 0.5
     )
 
     return ReadoutEvents(
@@ -265,16 +268,32 @@ def tr_timing(
     )
 
     te_spacing = pp.calc_duration(readout_gradient)
-    alt_te_delay = te_spacing / 2.0
+    # The second TE is shifted by half of the echo spacing, rounded to the nearest block
+    # raster step: half of a readout can fall between two steps, and pypulseq refuses a
+    # block whose duration is not a whole number of steps.
+    alt_te_delay = system.block_duration_raster * np.floor(
+        te_spacing / 2.0 / system.block_duration_raster + 0.5
+    )
 
     tr_delay = params.tr_s
     tr_delay -= pp.calc_duration(rf)
     tr_delay -= pp.calc_duration(pc_adc_delay)
     tr_delay -= pp.calc_duration(readout_prewinder)
     tr_delay -= params.echoes_per_tr * pp.calc_duration(readout_gradient)
-    tr_delay -= pp.calc_duration(readout_spoil_gradient)
+    # The spoiler block also holds the phase and partition rewinders, which last as long
+    # as the prewinders, so it lasts as long as the longer of the two.
+    tr_delay -= pp.calc_duration(readout_spoil_gradient, readout_prewinder)
 
     tr_delay_alt = tr_delay - alt_te_delay
+
+    # The TR delay after a shifted TE is the shorter one, and pypulseq needs it to be
+    # positive.
+    if tr_delay_alt <= 0:
+        min_tr_s = params.tr_s - tr_delay_alt
+        raise ValueError(
+            f"TR of {params.tr_s * 1e3:.2f} ms is too short for this echo train: "
+            f"TR must be longer than {min_tr_s * 1e3:.2f} ms"
+        )
 
     return TrTiming(
         pc_adc_delay=pc_adc_delay,
@@ -411,7 +430,21 @@ def build_segments(params: GreParams = DEFAULT_PARAMS) -> list[pp.Sequence]:
 
 
 def write_segments(sequences: list[pp.Sequence], out_dir) -> list[pathlib.Path]:
-    """Write exvivo_gre_seg_<i>.seq for each sequence into out_dir and return the paths."""
+    """Write exvivo_gre_seg_<i>.seq for each sequence into out_dir and return the paths.
+
+    Runs pypulseq's timing check on every sequence first. If any sequence has a timing
+    error, raises ValueError that lists the errors, and writes no file.
+    """
+    problems = []
+    for i_segment, seq in enumerate(sequences):
+        ok, error_report = seq.check_timing()
+        if not ok:
+            counts = collections.Counter(error.error_type for error in error_report)
+            summary = ", ".join(f"{count} {kind}" for kind, count in sorted(counts.items()))
+            problems.append(f"segment {i_segment}: {summary}")
+    if problems:
+        raise ValueError("timing check failed, no file written: " + "; ".join(problems))
+
     out_path = pathlib.Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
