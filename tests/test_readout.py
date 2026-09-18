@@ -7,50 +7,31 @@ These checks run on the `default`, `small` and `matrix8` variants, through the
 `acquisition` fixture, so they check the files the scanner actually loads, not the
 sequence still in memory.
 
-Several cases are known to fail. The dwell time that the ADC actually uses is rounded up
-to the ADC raster time, but the readout gradient's flat top is sized from the unrounded
-dwell time on the coarser gradient raster, so the two roundings disagree: the ADC ends up
-about 12 us longer than the flat top, and starts about 6 us before it. The same unrounded
-bandwidth, rather than the real (rounded) dwell time, sets the readout gradient's
-amplitude, which makes the field of view about 0.1% off. Both problems affect `default`
-and `small`. For `matrix8`, the readout is short enough that the ADC plus its dead time no
-longer fits in its block at all, and `write_segments` raises inside pypulseq's
-`Sequence.write` before there is a sequence to check, so every test in this file fails for
-that variant. `pytest.mark.xfail(strict=True)` marks each of these cases; the pull request
-that corrects the sizing removes the marks.
+The `default` and `small` checks passed for the first time when `readout_events` in
+`sequence.py` began to size the readout gradient from the real ADC duration. Before
+that, the dwell time was rounded up to the ADC raster but the flat top and the gradient
+amplitude came from the unrounded bandwidth, so the ADC ran about 6 us past each end of
+the flat top and the field of view was about 0.1% off.
+
+The `matrix8` cases are still expected failures, now for a different reason. Its
+readout gradient lasts 12530 us, and `tr_timing` shifts the second TE by half of that,
+6265 us, which is not a whole number of block raster steps, so pypulseq refuses to write
+the file. A later pull request rounds that delay to the raster.
 """
 
 import pytest
 from protocols import ProtocolRun
 
-_VARIANTS = ["default", "small", "matrix8"]
-
-_XFAIL_REASON = "Phase 10: readout sizing"
-
-# Variants expected to fail because the ADC overruns the flat top of the readout gradient,
-# or (matrix8) because the sequence does not build at all.
-_ADC_OVERRUN_XFAIL = {"default", "small", "matrix8"}
-
-# Variants expected to fail because the gradient amplitude comes from the nominal
-# bandwidth rather than the real dwell time, so the k-space step is off from the field of
-# view by more than the tolerance, or (matrix8) because the sequence does not build at all.
-_K_STEP_XFAIL = {"default", "small", "matrix8"}
-
-# Variants expected to fail only because the sequence does not build at all (matrix8);
-# default and small are symmetric already.
-_SYMMETRY_XFAIL = {"matrix8"}
-
-
-def _variant_params(xfail_variants: set[str]) -> list:
-    """Return `_VARIANTS` as `pytest.param`s, with a strict xfail mark on each variant in
-    `xfail_variants`."""
-    return [
-        pytest.param(variant, marks=pytest.mark.xfail(strict=True, reason=_XFAIL_REASON))
-        if variant in xfail_variants
-        else variant
-        for variant in _VARIANTS
-    ]
-
+_VARIANTS = [
+    "default",
+    "small",
+    pytest.param(
+        "matrix8",
+        marks=pytest.mark.xfail(
+            strict=True, reason="Phase 14: TE shift delay off the block raster"
+        ),
+    ),
+]
 
 # Absolute tolerance (s) for the ADC to be inside the readout gradient's flat top.
 # `acquisition()` writes the sequence to a `.seq` file and reads it back, and pypulseq
@@ -60,7 +41,7 @@ def _variant_params(xfail_variants: set[str]) -> list:
 _FLAT_TOP_TOLERANCE_S = 1e-9
 
 
-@pytest.mark.parametrize("variant", _variant_params(_ADC_OVERRUN_XFAIL))
+@pytest.mark.parametrize("variant", _VARIANTS)
 def test_adc_inside_flat_top(acquisition, variant: str) -> None:
     """Checks that every readout's ADC samples only the flat top of its readout gradient:
     `adc_start_s >= gx_flat_start_s` and `adc_end_s <= gx_flat_end_s`, for every readout,
@@ -99,7 +80,7 @@ def test_adc_inside_flat_top(acquisition, variant: str) -> None:
 _K_STEP_RELATIVE_TOLERANCE = 1e-5
 
 
-@pytest.mark.parametrize("variant", _variant_params(_K_STEP_XFAIL))
+@pytest.mark.parametrize("variant", _VARIANTS)
 def test_k_step_matches_fov(acquisition, variant: str) -> None:
     """Checks that every readout's k-space step per sample, `(k_last[0] - k_first[0]) /
     (num_samples - 1)`, has magnitude `1 / (2 * readout_fov_m)`, the step that gives the
@@ -136,7 +117,7 @@ def test_k_step_matches_fov(acquisition, variant: str) -> None:
 _SYMMETRY_TOLERANCE_SAMPLES = 1e-3
 
 
-@pytest.mark.parametrize("variant", _variant_params(_SYMMETRY_XFAIL))
+@pytest.mark.parametrize("variant", _VARIANTS)
 def test_kx_zero_sample_symmetric(acquisition, variant: str) -> None:
     """Checks that positive and negative readouts are symmetric about k = 0: for every
     readout with a `kx_zero_sample` (the fractional sample index where kx crosses zero),
